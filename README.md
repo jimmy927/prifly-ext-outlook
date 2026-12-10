@@ -157,6 +157,7 @@ by Microsoft's message.
 | `extension.ts`, `index.ts` | The module prifly imports: `activate` registers the tools and keeps the status line |
 | `tools.ts` | The reads, the draft tool, and the list of every tool |
 | `compose.ts` | New mail, reply, reply all, forward, attachments, and writing what the reader chose |
+| `markdown.ts` | The refusal of Markdown in a mail's `body` (a mail is plain text) |
 | `changes.ts` | Move, delete, categories, flags, read state |
 | `api-tool.ts` | `outlook_api`: the URL check, the send refusal, the scopes, the confirm |
 | `docs.ts` | `outlook_api_docs`: topic to page, the Learn page as text |

@@ -54,6 +54,7 @@ import {
   sendDraft,
   updateDraft,
 } from "./graph";
+import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
 import { addresses, type Mail, oldestFirst, type Person, personLabel } from "./model";
 import { attachmentDir, saveAttachments } from "./save-attachments";
 import { signInTool } from "./sign-in";
@@ -224,6 +225,8 @@ async function draftText(api: ExtensionApi, args: Record<string, unknown>, deps:
   const id = str(args["id"]);
   const body = str(args["body"]);
   const replace = str(args["replace_draft_id"]);
+  const markdown = refuseMarkdown(body);
+  if (markdown !== null) return markdown;
   if (body.trim() === "" || (id === "" && replace === "")) {
     return "Give the id of the message to answer and the text of the reply.";
   }
@@ -340,7 +343,7 @@ const readTools: ToolSpec[] = [
           type: "string",
           description: "The id of the message to answer; ignored when replace_draft_id is given.",
         },
-        body: { type: "string", description: "The reply's text, plain." },
+        body: { type: "string", description: BODY_DESCRIPTION },
         all: {
           type: "boolean",
           description: "Reply to everyone on the mail (default: the sender).",

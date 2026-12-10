@@ -44,6 +44,7 @@ import {
   sendDraft,
   sendMail,
 } from "./graph";
+import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
 import { addresses, type Mail, type Person, personLabel } from "./model";
 
 /** Graph takes a file in one request up to about 4 MB, base64 included: 3 MB of file. */
@@ -158,6 +159,8 @@ async function sendNew(api: ExtensionApi, args: Record<string, unknown>, deps: T
   const bcc = list(args["bcc"]);
   const subject = str(args["subject"]);
   const body = str(args["body"]);
+  const markdown = refuseMarkdown(body);
+  if (markdown !== null) return markdown;
   if (to.length === 0) return "Give at least one address in to.";
   const wrong = [...to, ...cc, ...bcc].filter((each) => !looksLikeAddress(each));
   if (wrong.length > 0) return `Not done: not an email address: ${wrong.join(", ")}.`;
@@ -396,6 +399,8 @@ async function answerText(
 ) {
   const id = str(args["id"]);
   const body = str(args["body"]);
+  const markdown = refuseMarkdown(body);
+  if (markdown !== null) return markdown;
   const forwardTo = kind === "forward" ? list(args["to"]) : [];
   if (id === "") return "Give the id of the message (outlook_search lists them).";
   if (kind !== "forward" && body.trim() === "") return "Give the text of the reply.";
@@ -459,8 +464,7 @@ function replySpec(name: string, kind: ReplyKind, description: string): ToolSpec
         ...(kind === "forward" ? { to: ADDRESSES("Who to forward it to") } : {}),
         body: {
           type: "string",
-          description:
-            kind === "forward" ? "A note above the forwarded mail." : "The reply's text, plain.",
+          description: BODY_DESCRIPTION,
         },
         attachments: ATTACHMENTS,
         account: ACCOUNT_PROPERTY,
@@ -487,7 +491,7 @@ export const composeTools: ToolSpec[] = [
         cc: ADDRESSES("Cc"),
         bcc: ADDRESSES("Bcc"),
         subject: { type: "string" },
-        body: { type: "string", description: "The text, plain." },
+        body: { type: "string", description: BODY_DESCRIPTION },
         attachments: ATTACHMENTS,
         account: ACCOUNT_PROPERTY,
       },
