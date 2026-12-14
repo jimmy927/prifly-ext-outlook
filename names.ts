@@ -35,9 +35,29 @@ export type Evidence = Token[][];
 
 const textsOf = (texts: string[]): Evidence => texts.map((each) => tokenise(each));
 
-/** Graph gives a person without a display name their address as one: that is no written name. */
+/**
+ * Text as evidence: addresses, links and bare domains ("linkedin.com/in/goran")
+ * spell names without their diacritics and are no written source. Each becomes
+ * " | ", so the words around it are not read as adjacent. Whole links go before
+ * the bare domains in them. `cleaned` is left as it is for the scan.
+ */
+const prose = (text: string): string =>
+  cleaned(
+    text
+      .replace(/\b(?:https?:\/\/|www\.)\S+/gi, " | ")
+      .replace(/[^\s<>()[\],;]*@[^\s<>()[\],;]+/g, " | ")
+      .replace(
+        /[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.[a-z]{2,}(?![\p{L}\p{N}])(?::\d+)?(?:[/?#]\S*)?/gu,
+        " | ",
+      ),
+  );
+
+/**
+ * Display names as evidence. Graph gives a person without a display name their
+ * address as one: that is no written name.
+ */
 const displayNames = (people: Person[]): string[] =>
-  people.map((person) => person.name).filter((name) => name !== "" && !name.includes("@"));
+  people.map((person) => prose(person.name)).filter((name) => name.trim() !== "");
 
 const QUOTE_START: RegExp[] = [
   /^-{2,}\s*(original message|ursprungligt meddelande|ursprüngliche nachricht|forwarded message|vidarebefordrat meddelande|weitergeleitete nachricht)/i,
@@ -67,19 +87,6 @@ export function ownText(body: string): string {
   }
   return kept.join("\n");
 }
-
-/**
- * A body without its addresses and links, which spell names without their
- * diacritics and are no written source. `cleaned` knows ASCII addresses and
- * links that start with a scheme or `www.`; bare ones ("linkedin.com/in/goran")
- * go here first.
- */
-const prose = (body: string): string =>
-  cleaned(
-    body
-      .replace(/[^\s<>()[\]]*@[^\s<>()[\]]+/g, " ")
-      .replace(/[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[a-z]{2,}(?![\p{L}\p{N}])(?:\/\S*)?/gu, " "),
-  );
 
 /** Who the reader is in their mailbox: their addresses, lower-cased, and the Sent Items folder. */
 export type Reader = { addresses: Set<string>; sentFolder: string };

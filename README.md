@@ -108,6 +108,8 @@ mail has none), and `not_names`, capitalised words that are not people
   for mail the reader did not write also the To and Cc names and what the sender
   wrote themselves. Mail the reader wrote (from their address or an alias, in
   Sent Items, or a draft) gives its From name only, and quoted history nothing.
+  Addresses, links and bare domains, in a body or a display name, are no
+  evidence; they also separate the words around them.
 - `{ kind: "other", where }`: a written source outside the mailbox, which the
   tool cannot open.
 - `{ kind: "reader" }`: the reader chose the spelling when asked.

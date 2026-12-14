@@ -58,6 +58,41 @@ test("addresses and links in a sender's body are no written names", async () => 
   expect(await ok("Göran")).toBeNull();
 });
 
+test("links with a query, port or fragment, and non-ASCII addresses, are no written name", async () => {
+  const opened = mailbox([
+    "a",
+    "Dana",
+    "https://example.com?contact=goran https://example.com:8080/goran https://example.com#goran https://goran_p.example.com/\nexample.com?contact=goran goran_p.example.com:8080#goran\nandré.berg@example.com\nAnna anna@example.com Karlsson",
+  ]);
+  for (const name of ["Goran", "Andre", "André", "Berg", "Anna Karlsson"]) {
+    const answer = await check(opened, `Hej ${name}`, [{ name, source: source("a") }]);
+    expect(answer).toContain(`"${name}" is not`);
+  }
+});
+
+test("a name joined to an address by a comma or semicolon stays evidence", async () => {
+  const opened = mailbox([
+    "a",
+    "Dana",
+    "Göran Persson,goran@example.com\nÅke Lind;ake.lind@example.com",
+  ]);
+  for (const name of ["Göran Persson", "Åke Lind"]) {
+    expect(await check(opened, `Hej ${name}`, [{ name, source: source("a") }])).toBeNull();
+  }
+});
+
+test("a link or bare domain as a display name is no written name", async () => {
+  const opened = mailbox(
+    ["a", "linkedin.com/in/goran", "x"],
+    ["b", "Ulrika Holm (goran@example.com)", "x"],
+  );
+  const ok = (name: string, id: string) =>
+    check(opened, `Hej ${name}`, [{ name, source: source(id) }]);
+  expect(await ok("Goran", "a")).toContain('"Goran" is not in mail a');
+  expect(await ok("Goran", "b")).toContain('"Goran" is not in mail b');
+  expect(await ok("Ulrika Holm", "b")).toBeNull();
+});
+
 test("a full name is adjacent words or Surname, First; hyphens and apostrophes stay inside names", async () => {
   const opened = mailbox(["a", "Ek, Kerstin", "Anna-Lena O'Brien is on it. Anna and Ek."]);
   const ok = (name: string) => check(opened, `Hej ${name}`, [{ name, source: source("a") }]);
