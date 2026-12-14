@@ -2,6 +2,7 @@
 
 import type {
   Decoration,
+  ExtensionApi,
   ExtensionSession,
   LaunchBoard,
   LaunchChoice,
@@ -39,6 +40,8 @@ export function world(
     sessions?: ExtensionSession[];
     /** Changes the mailbox before the extension starts. */
     mailbox?: (graph: FakeGraph) => void;
+    /** Gives the api what a newer prifly has, before the extension starts. */
+    extend?: (api: ExtensionApi) => void;
   } = {},
 ) {
   const graph = fakeGraph();
@@ -55,6 +58,7 @@ export function world(
     ...(state === null ? {} : { state }),
     ...(options.settings === undefined ? {} : { settings: options.settings }),
   });
+  options.extend?.(fake.api);
   const timers: { fn: () => void; ms: number }[] = [];
   const extension = makeExtension({
     wait: async () => undefined,

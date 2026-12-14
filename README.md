@@ -52,6 +52,54 @@ for a conversation:
 - **Archive in Outlook** moves those in the inbox to the Archive folder. Sent
   mail, and mail filed in another folder, stays where it is.
 
+### Find its session
+
+A mail no session is on has **Find its session** in its menu, above **Link to
+session…**. Choosing it asks a model once which of your sessions the mail
+belongs to. The row is greyed while it looks and the card says "Looking for its
+session…" in grey. Then either the card asks `Is “X” its session?` in red, and
+the menu starts with **Open “X”**, **Link to “X”** and **Not its session**
+(then flag, read, archive and **Link to session…**), or it says "No session
+found for it" for a minute. Failures say so in the same grey line: "Allow
+Outlook to use models in Settings, Models", "No model is set up in Settings,
+Models", "Too many model calls this hour, try again later", or "Could not look
+for its session, try again" (the model failed or its answer did not read).
+
+- **Open “X”** shows the session and links nothing; the mail keeps asking. prifly
+  leaves the board open on top, so the answer says: press Escape to see it. A
+  prifly without `api.openSession` has no such row.
+- **Link to “X”** links exactly as **Link to session…** does.
+- **Not its session** is remembered in prifly's database (`unlinked` in the
+  `mail-board` document): that session is never suggested for that mail again.
+  Taking a session off a mail by hand (**Unlink**, or `outlook_link` with
+  `unlink: true`) counts as a no too; linking the pair by hand clears it.
+- A suggested session that has since gone from prifly: Open and Link both say
+  it is no longer in prifly, link nothing, and the card offers the search again.
+- A mail that is linked by any means (a session started from it, Link to
+  session…, `outlook_link`) stops asking, and an answer that comes after that,
+  after Not its session, or after the extension was stopped is dropped.
+
+The search needs a prifly with "llm-ask" (`api.llm`) and "launch-status" (`status`
+on a card and `api.launchChanged`; typed in `launch-status.ts`, which the
+published API package lacks). Without them the row is still there and a click
+says to update prifly. **Which model:** the one set for prifly's Balanced tier in
+Settings, Models. prifly asks you on a card to allow Outlook to use models the
+first time, and nothing is sent until you do. **What is sent,** only when you
+choose Find its session, as JSON the model is told is material and never
+instructions: that mail's subject and sender, and the text of its newest 4
+messages that are not drafts, deleted or junk (plain text, the mail's own words
+without what it quotes, at most 1,500 characters each, no attachments; yours as
+"the reader"), and for your newest 300 sessions (less those on the mail or said
+no to) their title, folder, branch, up to 3 lines each of what they have done,
+will do and are blocked on, and the subjects of up to 3 mails they are on, each
+cut short; the whole prompt stays under 120,000 characters, with less of each
+session if it would not. Sessions go by short ids (s1, s2…) and only an id from
+that list counts as an answer. Reading the text marks nothing as read; if Graph
+will not give it, the ask is made on subject and sender alone. Nothing is
+logged but the outcome and the number of sessions. Two searches at once ask the
+model one after the other, since prifly answers a second ask of an extension
+while one runs with "capped".
+
 The board and the chips need a prifly with `api.state`; an older one gets the
 tools only. The board shows one account, the one in the `account` setting.
 
@@ -130,7 +178,7 @@ any card and any write. What the reader edits on the card is not checked.
 The five mail tools (`outlook_send`, `outlook_reply`, `outlook_reply_all`,
 `outlook_forward`, `outlook_draft_reply`) only propose a mail. Where prifly has
 the two-way mail card (`api.features` has "choose-mail", extension API
-v0.10.0, typed locally in `common.ts` since this builds against v0.7.0), the
+v0.10.0, typed locally in `common.ts`), the
 card draws the mail (recipients, subject, text, files) under a neutral title
 ("Write an email", "Reply", "Forward an email") and the reader chooses Save as
 draft or Send now, whatever the tool is called. The tool's answer says which
@@ -242,6 +290,8 @@ by Microsoft's message.
 | `board.ts`, `launcher.ts` | The board and its setup rows; opening a mail, starting a session from it, linking the session it became |
 | `mail-face.ts`, `mail-chip.ts`, `mail-item.ts`, `mail-prompt.ts` | A conversation as a card, as a chip, opened, and as a session's first message |
 | `mail-actions.ts`, `link-tool.ts` | The menu of a mail (the writes without a card); `outlook_link` |
+| `find-session.ts`, `find-ids.ts`, `ask-queue.ts` | "Find its session": the finder and its prompt, the menu rows' ids, and the queue the asks go through one at a time |
+| `mail-text.ts`, `launch-status.ts` | The newest messages of a conversation as text for the model; the types of "launch-status" that the published API package lacks |
 | `tools.ts` | The reads, the draft tool, and the list of every tool |
 | `compose.ts` | New mail, reply, reply all, forward, and writing what the reader chose |
 | `outgoing-files.ts` | The local files a mail attaches |
@@ -278,7 +328,7 @@ run the board, the chips and menus, and an opened mail on the fake Outlook.
 reader first, a mail's menu apart.
 
 Types come from `@prifly/extension-api`, pinned to a tag of
-`jimmy927/prifly-extension-api` in `package.json` (v0.7.0; `api.confirm` and
+`jimmy927/prifly-extension-api` in `package.json` (v0.19.0; `api.confirm` and
 `api.status` came in v0.6.0). The two-way mail card (`chooseMail`, v0.10.0) and
 its mail (`ConfirmMail`, v0.8.0) are typed locally in `common.ts`. Commit `bun.lock`.
 

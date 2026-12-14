@@ -122,6 +122,7 @@ test("the menu of a card offers what can still be done", async () => {
     ["Flag", false],
     ["Mark as read", false],
     ["Archive in Outlook", false],
+    ["Find its session", false],
     ["Link to session…", false],
   ]);
   await w.extension.action(B, "read");
@@ -129,6 +130,7 @@ test("the menu of a card offers what can still be done", async () => {
     ["Remove the flag", false],
     ["Mark as read", true],
     ["Archive in Outlook", false],
+    ["Find its session", false],
     ["Link to session…", false],
   ]);
 });

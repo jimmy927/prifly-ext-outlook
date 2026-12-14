@@ -9,6 +9,7 @@
 import type { ExtensionApi, ExtensionConnection } from "@prifly/extension-api";
 import { failureText, type Problem, peekAccess, pickConnection } from "./auth";
 import { accountOf, type ToolDeps } from "./common";
+import type { Finder } from "./find-session";
 import type { GraphContext, GraphResult } from "./graph";
 import { mailChip } from "./mail-chip";
 import { type MailFace, mailFace } from "./mail-face";
@@ -98,7 +99,9 @@ export class MailWorld {
   readonly api: ExtensionApi;
   /** What the tools are given too: how a `Retry-After` is slept out. */
   readonly deps: ToolDeps;
-  state: MailState = { links: {}, openedAt: 0 };
+  state: MailState = { links: {}, unlinked: {}, openedAt: 0 };
+  /** Looks for the session of a mail; null where this prifly cannot ask a model or draw a status. */
+  finder: Finder | null = null;
   trouble: Trouble | null = null;
   private readonly repeat: Every;
   private readonly boxes = new Map<string, Mailbox>();
@@ -123,6 +126,7 @@ export class MailWorld {
   stop(): void {
     this.stopped = true;
     this.cancel?.();
+    this.finder?.stop();
   }
 
   /** The settings changed, or an account was signed in: another account or pace. */
@@ -289,6 +293,8 @@ export class MailWorld {
 
   /** The button's glow and the chips, from what is in hand. */
   draw(): void {
+    // Whichever way a mail was linked, the question of its session is over.
+    this.finder?.sweep();
     this.api.flag(LAUNCHER, this.glow());
     const known = Object.entries(this.state.links).filter(
       ([id]) => sessionOf(this.api, id) !== null,

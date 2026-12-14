@@ -2,7 +2,7 @@
   "id": "outlook",
   "name": "Outlook",
   "description": "Your unread and flagged Outlook mail in prifly: start a session from a mail and keep the mail on that session. Every session can also search, read, send, reply, forward, move, flag, categorise and delete mail, and call any Microsoft Graph mail or calendar endpoint, each change after your confirm.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "main": "index.ts",
   "prompt": "prompt.md",
   "icon": "outlook",
@@ -13,6 +13,10 @@
       "why": "Reads and changes your mail, sends mail you confirm, and reads and changes your calendar for the outlook_* tools. A change is made only when you choose it in a mail's menu or confirm it on a card."
     }
   ],
+  "llm": {
+    "tiers": ["balanced"],
+    "why": "Only when you choose Find its session in a mail's menu, it sends, to ask which of your sessions that mail belongs to: the mail's subject, its sender and the text of its newest 4 messages (not drafts, deleted or junk; at most 1,500 characters each, no attachments; your own as \"the reader\"), and for your newest 300 sessions their title, folder, branch and status lines and the subjects of the mails they are on, each cut short. Nothing is sent at any other time."
+  },
   "settings": [
     {
       "id": "account",

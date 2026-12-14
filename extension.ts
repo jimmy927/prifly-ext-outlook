@@ -10,6 +10,7 @@
 import type { ExtensionModule } from "@prifly/extension-api";
 import { boardChoices } from "./board";
 import type { ToolDeps } from "./common";
+import { canFind, createFinder } from "./find-session";
 import { launchMail, linkMail, openMail } from "./launcher";
 import { runAction } from "./mail-actions";
 import { MailWorld } from "./mail-world";
@@ -49,6 +50,8 @@ export function makeExtension(deps: ExtensionDeps = {}): Extension {
       const { every, ...toolDeps } = deps;
       const mail = new MailWorld(given, toolDeps, every);
       world = mail;
+      // Searching for a mail's session needs a prifly that asks a model and draws a status.
+      if (canFind(given)) mail.finder = createFinder(mail);
       // A new account or setting shows at once, in the status line and on the board.
       const changed = () => {
         void refresh();

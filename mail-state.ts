@@ -20,6 +20,12 @@ export type MailRef = { account: string; conversation: string };
 export type MailState = {
   /** By session id: its mails, oldest link first. */
   links: Record<string, MailLink[]>;
+  /**
+   * By session id: the mails (as `unlinkedKey` writes them) that session is
+   * not to be suggested for again, because the reader said no to it or
+   * unlinked the pair by hand. Linking the pair again clears it.
+   */
+  unlinked: Record<string, string[]>;
   /** When the board was last opened, in epoch ms: unread mail after it lights the button. */
   openedAt: number;
 };
@@ -53,23 +59,70 @@ export function parseState(value: unknown): MailState {
     if (mails.length > 0) links[session] = mails;
   }
   const openedAt = raw["openedAt"];
-  return { links, openedAt: typeof openedAt === "number" ? openedAt : 0 };
+  return {
+    links,
+    unlinked: parseUnlinked(raw["unlinked"]),
+    openedAt: typeof openedAt === "number" ? openedAt : 0,
+  };
+}
+
+/** The pairs a stored document says were refused; a document from before this field has none. */
+function parseUnlinked(value: unknown): MailState["unlinked"] {
+  const out: MailState["unlinked"] = {};
+  for (const [session, given] of Object.entries(record(value))) {
+    const keys = [
+      ...new Set((Array.isArray(given) ? given : []).map(text).filter((key) => key !== "")),
+    ];
+    if (keys.length > 0) out[session] = keys;
+  }
+  return out;
 }
 
 const sameMail = (one: MailRef, other: MailRef): boolean =>
   one.conversation === other.conversation &&
   one.account.toLowerCase() === other.account.toLowerCase();
 
-/** The mail added to the session's, once; linking it again refreshes its subject and sender. */
+/**
+ * A mail as `unlinked` holds it: the account does not tell two spellings
+ * apart, and the conversation id may hold a slash or an equals sign.
+ */
+const unlinkedKey = (mail: MailRef): string =>
+  mailKey(mail.account.toLowerCase(), mail.conversation);
+
+/** Whether the reader said this session is not this mail's. */
+export const isUnlinked = (state: MailState, session: string, mail: MailRef): boolean =>
+  state.unlinked[session]?.includes(unlinkedKey(mail)) === true;
+
+/** Remembers that this session is not this mail's, so no search suggests it for it again. */
+export function rejectSession(state: MailState, session: string, mail: MailRef): void {
+  if (isUnlinked(state, session, mail)) return;
+  state.unlinked[session] = [...(state.unlinked[session] ?? []), unlinkedKey(mail)];
+}
+
+function forgetUnlinked(state: MailState, session: string, mail: MailRef): void {
+  const rest = (state.unlinked[session] ?? []).filter((key) => key !== unlinkedKey(mail));
+  if (rest.length === 0) delete state.unlinked[session];
+  else state.unlinked[session] = rest;
+}
+
+/**
+ * The mail added to the session's, once; linking it again refreshes its
+ * subject and sender. A refusal of the pair is lifted: the reader linked it.
+ */
 export function addLink(state: MailState, session: string, link: MailLink): void {
+  forgetUnlinked(state, session, link);
   const kept = state.links[session] ?? [];
   state.links[session] = kept.some((each) => sameMail(each, link))
     ? kept.map((each) => (sameMail(each, link) ? link : each))
     : [...kept, link];
 }
 
-/** The mail taken off the session; a session left with none is forgotten. */
+/**
+ * The mail taken off the session, and remembered as taken off by hand; a
+ * session left with none is forgotten.
+ */
 export function removeLink(state: MailState, session: string, mail: MailRef): void {
+  rejectSession(state, session, mail);
   const kept = (state.links[session] ?? []).filter((each) => !sameMail(each, mail));
   if (kept.length === 0) delete state.links[session];
   else state.links[session] = kept;

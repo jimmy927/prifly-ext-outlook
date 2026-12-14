@@ -4,6 +4,8 @@
  */
 
 import type { LaunchBoard, LaunchChoice } from "@prifly/extension-api";
+import { findOf } from "./find-session";
+import type { StatusChoice } from "./launch-status";
 import { cardActions } from "./mail-actions";
 import { type MailFace, mailTime, short } from "./mail-face";
 import { canRemember, mailKey, sessionsOf } from "./mail-state";
@@ -74,17 +76,20 @@ function matches(face: MailFace, words: string[]): boolean {
   return words.every((word) => text.includes(word));
 }
 
-function card(world: MailWorld, account: string, face: MailFace, group: string): LaunchChoice {
+function card(world: MailWorld, account: string, face: MailFace, group: string): StatusChoice {
   const key = mailKey(account, face.conversation);
   const sessions = sessionsOf(world.api, world.state, key);
   const names = sessions.map((session) => `“${short(session.title, 50)}”`).join(", ");
-  const choice: LaunchChoice = {
+  // A mail with a session has no search; one being searched for says so, in place of nothing.
+  const find = findOf(world, key);
+  const choice: StatusChoice = {
     key,
     title: face.subject,
     group,
     detail: `${face.from} · ${mailTime(face.at)}`,
     url: face.url,
-    actions: cardActions(face),
+    actions: cardActions(face, find.actions),
+    ...(find.status === null ? {} : { status: find.status }),
     badges: {
       ...(face.messages > 1 ? { comments: face.messages } : {}),
       attachments: face.files,
@@ -124,7 +129,7 @@ export async function boardChoices(
   await world.opened();
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const { unread, flagged, more } = world.columns();
-  const cards = (faces: MailFace[], group: string) =>
+  const cards = (faces: MailFace[], group: string): StatusChoice[] =>
     faces.filter((face) => matches(face, words)).map((face) => card(world, account, face, group));
   return {
     columns: [

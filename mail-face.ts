@@ -41,6 +41,10 @@ export function shownMails(mails: ThreadMail[], folders: MailFolders): ThreadMai
 
 export const nameOf = (person: Person): string => person.name || person.address;
 
+/** Whether the reader wrote it: it is in Sent Items or from their own address. */
+export const isOwn = (mail: ThreadMail, folders: MailFolders, account: string): boolean =>
+  mail.folder === folders.sent || mail.from.address.toLowerCase() === account.toLowerCase();
+
 /** The face of a conversation from its messages, oldest first; null when none is left. */
 export function mailFace(
   mails: ThreadMail[],
@@ -53,9 +57,7 @@ export function mailFace(
   if (first === undefined || last === undefined) return null;
   const live = shown.filter((each) => isLive(each, folders));
   const unread = live.filter((each) => !each.isRead);
-  const own = (mail: ThreadMail) =>
-    mail.folder === folders.sent || mail.from.address.toLowerCase() === account.toLowerCase();
-  const writer = shown.findLast((each) => !own(each)) ?? last;
+  const writer = shown.findLast((each) => !isOwn(each, folders, account)) ?? last;
   return {
     conversation: last.conversationId,
     subject: first.subject.trim() || "(no subject)",
