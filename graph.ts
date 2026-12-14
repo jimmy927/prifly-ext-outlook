@@ -157,7 +157,7 @@ export async function send(
   return answer.ok ? good(answer) : bad(await classify(answer));
 }
 
-async function sendJson(
+export async function sendJson(
   ctx: GraphContext,
   pathOrUrl: string,
   init: RequestInit = {},
@@ -182,7 +182,7 @@ async function sendNoContent(
 }
 
 /** `$`-parameters as a query string: values percent-encoded, names left as Graph writes them. */
-function query(params: Record<string, string | number>): string {
+export function query(params: Record<string, string | number>): string {
   return Object.entries(params)
     .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`)
     .join("&");

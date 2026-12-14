@@ -1,8 +1,8 @@
 {
   "id": "outlook",
   "name": "Outlook",
-  "description": "Search, read, send, reply, forward, move, flag, categorise and delete Outlook mail, and call any Microsoft Graph mail or calendar endpoint, from any session. Every write waits for your confirm.",
-  "version": "0.3.0",
+  "description": "Your unread and flagged Outlook mail in prifly: start a session from a mail and keep the mail on that session. Every session can also search, read, send, reply, forward, move, flag, categorise and delete mail, and call any Microsoft Graph mail or calendar endpoint, each change after your confirm.",
+  "version": "0.4.0",
   "main": "index.ts",
   "prompt": "prompt.md",
   "icon": "outlook",
@@ -10,16 +10,40 @@
     {
       "provider": "microsoft",
       "scopes": ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"],
-      "why": "Reads and changes your mail, sends mail you confirm, and reads and changes your calendar for the outlook_* tools. Every write waits for your confirm."
+      "why": "Reads and changes your mail, sends mail you confirm, and reads and changes your calendar for the outlook_* tools. A change is made only when you choose it in a mail's menu or confirm it on a card."
     }
   ],
   "settings": [
     {
       "id": "account",
       "label": "Microsoft account",
-      "description": "Which connected Microsoft account the tools use, by its address or connection id. Empty: the first one. A tool's account argument overrides it.",
+      "description": "Which connected Microsoft account the tools and the board use, by its address or connection id. Empty: the first one. A tool's account argument overrides it.",
       "type": "string",
       "default": ""
+    },
+    {
+      "id": "cwd",
+      "label": "Folder a mail's session works in",
+      "description": "Typed as your system writes it, e.g. /home/you/src/app or C:\\Users\\you\\src\\app. Empty leaves the folder to you in the New session form.",
+      "type": "string",
+      "default": ""
+    },
+    {
+      "id": "refreshSeconds",
+      "label": "Look for new mail every (seconds)",
+      "description": "At least 60. While nothing has changed in the mailbox, each look is two small requests.",
+      "type": "number",
+      "default": 120,
+      "min": 60
+    }
+  ],
+  "launch": [
+    {
+      "id": "mail",
+      "label": "From an Outlook mail…",
+      "icon": "outlook",
+      "description": "Your unread and flagged mail. The session starts knowing the whole conversation and its pictures, and the mail stays on its banner.",
+      "searchPlaceholder": "Filter by sender or subject…"
     }
   ]
 }

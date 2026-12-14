@@ -42,10 +42,11 @@ test("it is refreshed every 15 minutes, and no more after the extension stops", 
   await extension.refreshStatus();
   expect(timers.map((t) => t.ms)).toEqual([STATUS_EVERY_MS]);
   expect(STATUS_EVERY_MS).toBe(15 * 60 * 1000);
+  // Three of the four are in the inbox; the fourth is the reader's own, in Sent Items.
   for (const each of graph.messages) each["isRead"] = false;
   timers[0]?.fn();
   await extension.refreshStatus();
-  expect(fake.statuses.at(-1)).toBe("Connected as ada@example.com · 4 unread");
+  expect(fake.statuses.at(-1)).toBe("Connected as ada@example.com · 3 unread");
   if (typeof dispose === "function") dispose();
   expect(timers[0]?.stopped).toBe(true);
 });

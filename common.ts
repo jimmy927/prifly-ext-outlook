@@ -14,6 +14,7 @@ import type {
 } from "@prifly/extension-api";
 import { resolveAccess, type Scope } from "./auth";
 import type { GraphContext, Wait } from "./graph";
+import type { MailWorld } from "./mail-world";
 import { type Mail, personLabel } from "./model";
 
 export type ToolDeps = {
@@ -23,6 +24,8 @@ export type ToolDeps = {
   fetchDocs?: (url: string) => Promise<Response>;
   /** Called after `outlook_sign_in`, to set the status line again. */
   onSignedIn?: () => void;
+  /** Where `outlook_link` keeps its links; null once the extension has stopped. */
+  getWorld?: () => MailWorld | null;
 };
 
 /** One tool, before `tools.ts` wraps it with the api and the guard. */

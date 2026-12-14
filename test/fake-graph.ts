@@ -1,18 +1,18 @@
 /**
  * A fake Microsoft Graph for the tests: a `FakeProvider` over a small mailbox
  * (two conversations, a png, a pdf and a forwarded .eml) and a few folders.
- * It keeps to the rules the real Graph enforces on the calls graph.ts makes —
- * `$orderby` leading `$filter`, no `$filter`/`$orderby` with `$search`, no
- * `$orderby` with a `conversationId` filter — so a call that breaks them
- * fails here too. It answers the writes the tools make (sendMail, a new draft,
- * createReply, createReplyAll, createForward, attachments, send, move, PATCH), keeping what
- * was sent in `sent`, and can answer 429 with `Retry-After` and a 401 claims
- * challenge.
+ * Lists keep to the rules the real Graph enforces (`fake-list.ts`), so a call
+ * that breaks them fails here too. It answers the writes the tools make
+ * (sendMail, a new draft, createReply, createReplyAll, createForward,
+ * attachments, send, move, PATCH), keeping what was sent in `sent`, and can
+ * answer 429 with `Retry-After`, an error, and a 401 claims challenge.
+ *
+ * As in Outlook, a moved message gets a new id and its old one is gone, and
+ * every change but reading or unreading it moves its `lastModifiedDateTime`.
  */
 
 import type { FakeProvider } from "./fake-api";
-
-type Entry = Record<string, unknown>;
+import { type Entry, error, listMessages, rowOf, type StoredAttachment } from "./fake-list";
 
 export const BOB = { name: "Bob Builder", address: "bob@example.com" };
 export const ADA = { name: "Ada Lovelace", address: "ada@example.com" };
@@ -31,6 +31,9 @@ export function mail(fields: Entry): Entry {
     ccRecipients: [],
     replyTo: [],
     webLink: `https://outlook.office.com/mail/id/${id}`,
+    parentFolderId: "f-inbox",
+    lastModifiedDateTime: fields["receivedDateTime"],
+    "@odata.etag": `W/"${id}"`,
     ...fields,
   };
 }
@@ -59,6 +62,7 @@ export function mailbox(): Entry[] {
       toRecipients: [who(BOB)],
       ccRecipients: [who(DANA)],
       receivedDateTime: "2026-10-09T09:30:00Z",
+      parentFolderId: "f-sent",
       bodyPreview: "Looks fine",
       body: body("Looks fine to me, Bob."),
     }),
@@ -93,30 +97,39 @@ export function mailbox(): Entry[] {
   ];
 }
 
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+export const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const PDF = new TextEncoder().encode("%PDF-1.4 fake contract");
 const EML = new TextEncoder().encode(
   "From: dana@example.com\r\nSubject: Original notice\r\n\r\nHello",
 );
 
-type StoredAttachment = { meta: Entry; bytes: Uint8Array };
-
-function attachmentsOf(messageId: string): StoredAttachment[] {
-  const file = (id: string, name: string, contentType: string, bytes: Uint8Array) => ({
+/** A file on a message; `inline` is a picture that stands in the text. */
+export const fileOn = (
+  id: string,
+  name: string,
+  contentType: string,
+  options: { bytes?: Uint8Array; inline?: boolean } = {},
+): StoredAttachment => {
+  const bytes = options.bytes ?? PNG;
+  return {
     meta: {
       "@odata.type": "#microsoft.graph.fileAttachment",
       id,
       name,
       contentType,
       size: bytes.length,
-      isInline: false,
+      isInline: options.inline ?? false,
     },
     bytes,
-  });
+  };
+};
+
+/** The files of the messages in `mailbox()`. */
+function attachmentsOf(messageId: string): StoredAttachment[] {
   if (messageId === "m1") {
     return [
-      file("a1", "logo.png", "image/png", PNG),
-      file("a2", "contract.pdf", "application/pdf", PDF),
+      fileOn("a1", "logo.png", "image/png"),
+      fileOn("a2", "contract.pdf", "application/pdf", { bytes: PDF }),
     ];
   }
   if (messageId === "m3") {
@@ -187,14 +200,28 @@ const CHILDREN: Entry[] = [
   },
 ];
 
+/** The names Graph takes for a folder instead of its id. */
+const WELL_KNOWN: Record<string, string> = {
+  inbox: "f-inbox",
+  archive: "f-archive",
+  sentitems: "f-sent",
+  deleteditems: "f-deleted",
+  junkemail: "f-junk",
+  drafts: "f-drafts",
+};
+
 /** A scripted failure for the next requests. */
 export type Fault =
-  | { kind: "throttle"; status: 429 | 503; retryAfter: string | null; times: number }
+  | { kind: "throttle"; status: 429 | 503 | 500; retryAfter: string | null; times: number }
   | { kind: "claims" };
 
 export type FakeGraph = {
   provider: FakeProvider;
   messages: Entry[];
+  /** The files of a message that came with it, by its id. */
+  files: Map<string, StoredAttachment[]>;
+  /** Changes a message as Outlook would, so that the mailbox shows it changed. */
+  change: (id: string, fields: Entry) => void;
   /** Every request's method and path with query, in order. */
   calls: string[];
   /** The JSON body of every request that had one, by its call. */
@@ -209,45 +236,6 @@ export type FakeGraph = {
   draftTo: Entry[] | null;
 };
 
-const error = (status: number, code: string, message: string, headers?: Record<string, string>) =>
-  Response.json({ error: { code, message } }, { status, ...(headers ? { headers } : {}) });
-
-function checkOrder(url: URL): Response | null {
-  const filter = url.searchParams.get("$filter");
-  const order = url.searchParams.get("$orderby");
-  if (url.searchParams.has("$search") && (filter !== null || order !== null)) {
-    return error(400, "BadRequest", "$search cannot be combined with $filter or $orderby");
-  }
-  if (filter !== null && order !== null && filter.includes("conversationId")) {
-    return error(400, "InefficientFilter", "conversationId cannot be combined with $orderby");
-  }
-  return null;
-}
-
-function select(messages: Entry[], url: URL): Entry[] {
-  const filter = url.searchParams.get("$filter") ?? "";
-  const term = (url.searchParams.get("$search") ?? "")
-    .replace(/^"|"$/g, "")
-    .replace(/\\"/g, '"')
-    .toLowerCase();
-  const conversation = /conversationId eq '([^']*)'/.exec(filter)?.[1];
-  let out = messages.filter((m) => m["isDraft"] !== true);
-  if (conversation !== undefined) out = out.filter((m) => m["conversationId"] === conversation);
-  if (term !== "") {
-    const needle = term.replace(/^[a-z]+:/, "");
-    out = out.filter((m) =>
-      JSON.stringify([m["subject"], m["body"], m["from"]]).toLowerCase().includes(needle),
-    );
-  }
-  if (url.searchParams.get("$orderby") === "receivedDateTime desc") {
-    out = [...out].sort((a, b) =>
-      String(b["receivedDateTime"]).localeCompare(String(a["receivedDateTime"])),
-    );
-  }
-  const top = Number(url.searchParams.get("$top") ?? "1000");
-  return out.slice(0, top);
-}
-
 type Person = { emailAddress: { address: string } };
 const addressOf = (entry: unknown) => (entry as Person).emailAddress.address;
 const notAda = (entry: unknown) => addressOf(entry) !== ADA.address;
@@ -259,15 +247,66 @@ const savedDraft = (json: Entry, n: number): Entry =>
     id: `draft${n}`,
     conversationId: `conv-draft${n}`,
     isDraft: true,
+    parentFolderId: "f-drafts",
     from: who(ADA),
     receivedDateTime: "2026-10-11T10:00:00Z",
   });
 
+/** The draft `createReply`, `createReplyAll` or `createForward` makes, the `n`th; `draftTo` overrides its recipients. */
+function answerDraft(
+  original: Entry,
+  kind: string,
+  json: Entry,
+  n: number,
+  draftTo: Entry[] | null,
+): Entry {
+  const replyTo = original["replyTo"] as Entry[];
+  const sender = replyTo.length > 0 ? replyTo : [original["from"] as Entry];
+  const others = (field: string) => (original[field] as Entry[]).filter(notAda);
+  const to: Record<string, () => Entry[]> = {
+    createReply: () => sender,
+    createReplyAll: () => [...sender, ...others("toRecipients")],
+    createForward: () => json["toRecipients"] as Entry[],
+  };
+  const cc = kind === "createReplyAll" && draftTo === null ? others("ccRecipients") : [];
+  return mail({
+    id: `draft${n}`,
+    conversationId: original["conversationId"],
+    subject: `${kind === "createForward" ? "FW" : "RE"}: ${String(original["subject"]).replace(/^RE: /, "")}`,
+    isDraft: true,
+    parentFolderId: "f-drafts",
+    from: who(ADA),
+    toRecipients: draftTo ?? to[kind]?.(),
+    ccRecipients: cc,
+    receivedDateTime: "2026-10-11T10:00:00Z",
+    body: body(String(json["comment"])),
+  });
+}
+
 /** A fake Graph over `mailbox()`; change `fault` and `messages` between calls. */
 export function fakeGraph(): FakeGraph {
   let draftCount = 0;
+  let changes = 0;
+  /** Marks a message as the one changed last. */
+  const touch = (message: Entry) => {
+    changes++;
+    message["lastModifiedDateTime"] = new Date(
+      Date.UTC(2026, 9, 12) + changes * 1000,
+    ).toISOString();
+    message["@odata.etag"] = `W/"${String(message["id"])}-${changes}"`;
+  };
+  const filesOf = (id: string) => graph.files.get(id) ?? [];
+  const inInbox = () => graph.messages.filter((m) => m["parentFolderId"] === "f-inbox");
   const graph: FakeGraph = {
     messages: mailbox(),
+    files: new Map(mailbox().map((m) => [String(m["id"]), attachmentsOf(String(m["id"]))])),
+    change: (id, fields) => {
+      const found = graph.messages.find((m) => m["id"] === id);
+      if (found === undefined) throw new Error(`No message ${id}`);
+      Object.assign(found, fields);
+      // Reading a mail, or marking it unread, is the one change that leaves no trace on it.
+      if (Object.keys(fields).some((name) => name !== "isRead")) touch(found);
+    },
     calls: [],
     bodies: [],
     sent: [],
@@ -302,8 +341,6 @@ export function fakeGraph(): FakeGraph {
         fault.retryAfter === null ? {} : { "Retry-After": fault.retryAfter };
       return error(fault.status, "TooManyRequests", "Slow down", headers);
     }
-    const ordered = checkOrder(url);
-    if (ordered !== null) return ordered;
     return answer(method, url, path, json);
   };
 
@@ -313,8 +350,14 @@ export function fakeGraph(): FakeGraph {
     "GET /me/mailFolders/inbox": () =>
       Response.json({
         id: "f-inbox",
-        unreadItemCount: graph.messages.filter((m) => m["isRead"] === false).length,
+        unreadItemCount: inInbox().filter((m) => m["isRead"] === false).length,
       }),
+    ...Object.fromEntries(
+      ["sentitems", "deleteditems", "junkemail"].map((name) => [
+        `GET /me/mailFolders/${name}`,
+        () => Response.json({ id: WELL_KNOWN[name] }),
+      ]),
+    ),
     "GET /me/mailFolders": () => Response.json({ value: FOLDERS }),
     "GET /me/mailFolders/f-inbox/childFolders": () => Response.json({ value: CHILDREN }),
     "POST /me/sendMail": (_url, json) => {
@@ -326,9 +369,8 @@ export function fakeGraph(): FakeGraph {
       graph.messages.push(draft);
       return Response.json(draft, { status: 201 });
     },
-    "GET /me/mailFolders/inbox/messages": (url) =>
-      Response.json({ value: select(graph.messages, url) }),
-    "GET /me/messages": (url) => Response.json({ value: select(graph.messages, url) }),
+    "GET /me/mailFolders/inbox/messages": (url) => listMessages(inInbox(), url, filesOf),
+    "GET /me/messages": (url) => listMessages(graph.messages, url, filesOf),
   };
 
   const answer = (method: string, url: URL, path: string, json: Entry): Response => {
@@ -339,44 +381,20 @@ export function fakeGraph(): FakeGraph {
     const id = decodeURIComponent(one[1] ?? "");
     const found = graph.messages.find((m) => m["id"] === id);
     if (found === undefined) return error(404, "ErrorItemNotFound", "The item was not found");
+    if (method === "GET" && one[2] === undefined) return Response.json(rowOf(found, url, []));
     return messageAnswer(method, found, one[2] ?? "", json);
   };
 
   const createDraft = (found: Entry, rest: string, json: Entry): Response => {
-    draftCount++;
-    const original = found;
-    const replyTo =
-      (original["replyTo"] as Entry[]).length > 0 ? original["replyTo"] : [original["from"]];
-    const sender = replyTo as Entry[];
-    const all = rest === "createReplyAll";
-    const to =
-      rest === "createForward"
-        ? (json["toRecipients"] as Entry[])
-        : all
-          ? [...sender, ...(original["toRecipients"] as Entry[]).filter(notAda)]
-          : sender;
-    const cc = all ? (original["ccRecipients"] as Entry[]).filter(notAda) : [];
-    const prefix = rest === "createForward" ? "FW" : "RE";
-    const draft = mail({
-      id: `draft${draftCount}`,
-      conversationId: original["conversationId"],
-      subject: `${prefix}: ${String(original["subject"]).replace(/^RE: /, "")}`,
-      isDraft: true,
-      from: who(ADA),
-      toRecipients: graph.draftTo ?? to,
-      ccRecipients: graph.draftTo === null ? cc : [],
-      receivedDateTime: "2026-10-11T10:00:00Z",
-      body: body(String(json["comment"])),
-    });
+    const draft = answerDraft(found, rest, json, ++draftCount, graph.draftTo);
     graph.messages.push(draft);
     return Response.json(draft, { status: 201 });
   };
 
   /** What can be done to one message, by "METHOD rest-of-path". */
   const onMessage: Record<string, (found: Entry, json: Entry) => Response> = {
-    "GET ": (found) => Response.json(found),
     "PATCH ": (found, json) => {
-      Object.assign(found, json);
+      graph.change(String(found["id"]), json);
       return Response.json(found);
     },
     "POST createReply": (found, json) => createDraft(found, "createReply", json),
@@ -389,13 +407,20 @@ export function fakeGraph(): FakeGraph {
       return Response.json({ id: `att${list.length}`, ...json }, { status: 201 });
     },
     "POST send": (found) => {
-      found["isDraft"] = false;
+      Object.assign(found, { isDraft: false, parentFolderId: "f-sent" });
+      touch(found);
       graph.sent.push(found);
       return new Response(null, { status: 202 });
     },
     "POST move": (found, json) => {
-      found["parentFolderId"] = json["destinationId"];
-      return Response.json({ ...found, id: `${String(found["id"])}-moved` }, { status: 201 });
+      const old = String(found["id"]);
+      const to = String(json["destinationId"]);
+      found["id"] = `${old}-moved`;
+      found["parentFolderId"] = WELL_KNOWN[to] ?? to;
+      graph.files.set(`${old}-moved`, filesOf(old));
+      graph.files.delete(old);
+      touch(found);
+      return Response.json(found, { status: 201 });
     },
   };
 
@@ -405,7 +430,7 @@ export function fakeGraph(): FakeGraph {
   };
 
   const attachmentAnswer = (id: string, rest: string): Response => {
-    const stored = attachmentsOf(id);
+    const stored = filesOf(id);
     if (rest === "attachments") return Response.json({ value: stored.map((s) => s.meta) });
     const one = /^attachments\/([^/]+)(\/\$value)?$/.exec(rest);
     const found = stored.find((s) => s.meta["id"] === one?.[1]);

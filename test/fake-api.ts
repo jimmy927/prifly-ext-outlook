@@ -12,13 +12,17 @@
 
 import type {
   ConfirmSpec,
+  Decoration,
   ExtensionApi,
   ExtensionConnection,
   ExtensionConnectionsApi,
   ExtensionFetchOptions,
   ExtensionNeedsSignIn,
   ExtensionPickAnswer,
+  ExtensionSession,
+  ExtensionStateApi,
   ExtensionTool,
+  LauncherFlag,
   SettingValues,
 } from "@prifly/extension-api";
 
@@ -169,11 +173,38 @@ export type FakeApi = {
   answer: { confirm: boolean };
   /** Every `api.status` line, in order. */
   statuses: string[];
-  /** The launcher-era UI calls (`show`, `flag`, `snoozeOptions`) the extension made; it should make none. */
-  ui: string[];
+  /** Every `show`, in order: the last one is what the sessions' banners have. */
+  shown: { bySession: Record<string, Decoration[]>; statusBar: Decoration[] }[];
+  /** The glow of each launcher button, as last set. */
+  flags: Map<string, LauncherFlag | null>;
   notices: { text: string; tone: string | undefined; session: string | undefined }[];
   logs: { event: string; fields: Record<string, unknown> | undefined }[];
 };
+
+/** `api.state`'s documents in `kept`; like prifly's, what comes back is a copy. Logs are not faked. */
+export function fakeState(kept: Map<string, string>): ExtensionStateApi {
+  let writes: Promise<unknown> = Promise.resolve();
+  const read = (name: string) => {
+    const text = kept.get(name);
+    return text === undefined ? undefined : JSON.parse(text);
+  };
+  const inOrder = <T>(write: () => Promise<T>): Promise<T> => {
+    const next = writes.then(write);
+    writes = next.catch(() => undefined);
+    return next;
+  };
+  const state: Partial<ExtensionStateApi> = {
+    get: async (name) => read(name),
+    set: (name, value) => inOrder(async () => void kept.set(name, JSON.stringify(value))),
+    update: (name, change) =>
+      inOrder(async () => {
+        const next = await change(read(name));
+        kept.set(name, JSON.stringify(next));
+        return next;
+      }),
+  };
+  return state as ExtensionStateApi;
+}
 
 /** A fake `api`; parts left out of `options` are prifly's quiet defaults. */
 export function fakeApi(
@@ -181,6 +212,10 @@ export function fakeApi(
     connections?: ExtensionConnectionsApi;
     settings?: SettingValues;
     folder?: string;
+    /** What `api.state` holds, and `features` then has "state"; left out, a prifly without it. */
+    state?: Map<string, string>;
+    /** The sessions prifly knows. */
+    sessions?: ExtensionSession[];
   } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
@@ -188,7 +223,8 @@ export function fakeApi(
     confirms: [],
     answer: { confirm: true },
     statuses: [],
-    ui: [],
+    shown: [],
+    flags: new Map(),
     notices: [],
     logs: [],
   };
@@ -206,15 +242,15 @@ export function fakeApi(
         tools = given;
       },
     },
-    show: () => void fake.ui.push("show"),
-    snoozeOptions: () => void fake.ui.push("snoozeOptions"),
-    flag: () => void fake.ui.push("flag"),
+    show: (bySession, statusBar) => void fake.shown.push({ bySession, statusBar }),
+    snoozeOptions: () => undefined,
+    flag: (launchId, flag) => void fake.flags.set(launchId, flag),
     notify: (text, notifyOptions) =>
       void fake.notices.push({ text, tone: notifyOptions?.tone, session: notifyOptions?.session }),
     machines: { report: () => undefined },
     onAction: () => undefined,
-    sessions: () => [],
-    session: () => null,
+    sessions: () => options.sessions ?? [],
+    session: (id) => options.sessions?.find((each) => each.id === id) ?? null,
     log: (event, fields) => void fake.logs.push({ event, fields }),
     folder: options.folder ?? process.cwd(),
     paths: [],
@@ -226,6 +262,12 @@ export function fakeApi(
     dialog: async () => null,
     openUrl: async () => false,
   };
+  if (options.state !== undefined) {
+    Object.assign(api, {
+      features: [...(api.features ?? []), "state"],
+      state: fakeState(options.state),
+    });
+  }
   const callTool: FakeApi["callTool"] = (name, args, pick = null) => {
     const tool = tools.find((each) => each.name === name);
     if (tool === undefined) throw new Error(`No tool ${name} registered`);

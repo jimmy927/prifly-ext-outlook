@@ -3,7 +3,7 @@
   "private": true,
   "license": "FSL-1.1-ALv2",
   "type": "module",
-  "description": "A prifly extension: search, read, send and change Outlook mail, and call Microsoft Graph, through a connected Microsoft account. Every write waits for the reader's confirm.",
+  "description": "A prifly extension: start sessions from Outlook mail, search, read, send and change it, and call Microsoft Graph, through a connected Microsoft account. Every write by a session waits for the reader's confirm.",
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",

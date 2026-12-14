@@ -12,9 +12,11 @@ async function sources(): Promise<{ file: string; source: string }[]> {
   );
 }
 
-test("the manifest has no launcher, and one Microsoft connection with the write scopes", async () => {
+test("the manifest has the mail launcher, and one Microsoft connection with the write scopes", async () => {
   const manifest = JSON.parse(await readFile(join(root, "prifly-extension.json"), "utf8"));
-  expect(manifest.launch).toBeUndefined();
+  expect(manifest.launch).toEqual([
+    expect.objectContaining({ id: "mail", icon: "outlook", label: "From an Outlook mail…" }),
+  ]);
   expect(manifest.menu).toBeUndefined();
   expect(manifest.panels).toBeUndefined();
   expect(manifest.connections).toEqual([
@@ -24,22 +26,24 @@ test("the manifest has no launcher, and one Microsoft connection with the write 
     }),
   ]);
   expect(manifest.description).not.toMatch(/never sends/i);
-  expect(manifest.settings.map((field: { id: string }) => field.id)).toEqual(["account"]);
+  expect(
+    manifest.settings.map((field: { id: string; default: unknown }) => [field.id, field.default]),
+  ).toEqual([
+    ["account", ""],
+    ["cwd", ""],
+    ["refreshSeconds", 120],
+  ]);
 });
 
-test("the module exports only activate: no launcher entry points", () => {
-  expect(Object.keys(extension)).toEqual(["activate"]);
-});
-
-test("no source shows a chip, lights a flag or offers a board", async () => {
-  const all = await sources();
-  expect(all.map((each) => each.file)).not.toContain("board.ts");
-  expect(all.map((each) => each.file)).not.toContain("launch.ts");
-  for (const { file, source } of all) {
-    expect(source, file).not.toMatch(/\bapi\??\.(show|flag|snoozeOptions)\b/);
-    expect(source, file).not.toMatch(/\.(show|flag)\??\(/);
-    expect(source, file).not.toMatch(/LaunchBoard|LaunchChoice|LauncherFlag|Decoration/);
-  }
+test("the module exports what the launcher and a mail's menu call, and nothing else", () => {
+  expect(Object.keys(extension).sort()).toEqual([
+    "action",
+    "activate",
+    "choices",
+    "launch",
+    "launched",
+    "open",
+  ]);
 });
 
 test("every file that calls a Graph write also asks the reader first", async () => {
@@ -49,9 +53,22 @@ test("every file that calls a Graph write also asks the reader first", async () 
       /\b(sendMail|saveMail|createDraft|sendDraft|addAttachment|moveMessage|patchMessage|updateDraft)\(|method(,|:\s*["'](POST|PATCH|PUT|DELETE))/.test(
         source,
       );
-    if (file === "graph.ts" || !writes) continue;
+    // A mail's menu: the reader picked the item, so it is the one writer without a card.
+    if (file === "graph.ts" || file === "mail-actions.ts" || !writes) continue;
     expect(writers, file).toContain(file);
     // A plain confirm card, or for a mail the card where the reader picks draft or send.
     expect(source, file).toMatch(/await (ask|askMail)\(\s*api,/);
+  }
+});
+
+test("a mail's menu only flags, reads and archives, and no tool reaches it", async () => {
+  for (const { file, source } of await sources()) {
+    if (file === "mail-actions.ts") {
+      expect(source).not.toMatch(
+        /\b(sendMail|saveMail|createDraft|sendDraft|addAttachment|updateDraft|sendJson|send)\(/,
+      );
+    } else if (/\brunAction\b/.test(source)) {
+      expect(file).toBe("extension.ts");
+    }
   }
 });

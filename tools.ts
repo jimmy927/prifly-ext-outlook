@@ -54,6 +54,7 @@ import {
   sendDraft,
   updateDraft,
 } from "./graph";
+import { linkTool } from "./link-tool";
 import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
 import { addresses, type Mail, oldestFirst, type Person, personLabel } from "./model";
 import { attachmentDir, saveAttachments } from "./save-attachments";
@@ -86,10 +87,31 @@ function header(mail: Mail): string[] {
   const lines = [`From: ${personLabel(mail.from)}`, `To: ${mail.to.map(personLabel).join(", ")}`];
   if (mail.cc.length > 0) lines.push(`Cc: ${mail.cc.map(personLabel).join(", ")}`);
   lines.push(`Date: ${when(mail.received)}`, `Subject: ${mail.subject}`, `Id: ${mail.id}`);
+  if (mail.conversationId !== "") lines.push(`Conversation: ${mail.conversationId}`);
   if (mail.categories.length > 0) lines.push(`Categories: ${mail.categories.join(", ")}`);
   if (mail.flag.status !== "notFlagged") lines.push(`Flag: ${mail.flag.status}`);
   if (mail.webLink !== "") lines.push(`Open in Outlook: ${mail.webLink}`);
   return lines;
+}
+
+/** The mail a call names: one message, or a conversation oldest first; or why there is none. */
+async function askedMails(
+  { ctx, account }: Opened,
+  args: Record<string, unknown>,
+): Promise<[Mail, ...Mail[]] | string> {
+  let conversationId = str(args["conversation_id"]).trim();
+  let one: Mail | undefined;
+  if (conversationId === "") {
+    const found = await message(ctx, str(args["id"]));
+    if (!found.ok) return failureText(found.failure, account);
+    if (args["conversation"] !== true) return [found.value];
+    one = found.value;
+    conversationId = one.conversationId;
+  }
+  const all = await conversation(ctx, conversationId);
+  if (!all.ok) return failureText(all.failure, account);
+  const [first = one, ...rest] = oldestFirst(all.value);
+  return first === undefined ? "There is no mail in that conversation." : [first, ...rest];
 }
 
 async function readText(
@@ -98,19 +120,14 @@ async function readText(
   ctx: ExtensionToolContext,
   deps: ToolDeps,
 ) {
-  const id = str(args["id"]);
-  if (id === "") return "Give the id of a message (outlook_search lists them).";
+  if (str(args["id"]) === "" && str(args["conversation_id"]).trim() === "") {
+    return "Give the id of a message (outlook_search lists them), or a conversation_id.";
+  }
   const opened = await open(api, args, ["Mail.Read"], deps);
   if (typeof opened === "string") return opened;
-  const first = await message(opened.ctx, id);
-  if (!first.ok) return failureText(first.failure, opened.account);
-  let mails = [first.value];
-  if (args["conversation"] === true) {
-    const all = await conversation(opened.ctx, first.value.conversationId);
-    if (!all.ok) return failureText(all.failure, opened.account);
-    mails = all.value.length > 0 ? oldestFirst(all.value) : mails;
-  }
-  const dir = attachmentDir(api, ctx, first.value.conversationId);
+  const mails = await askedMails(opened, args);
+  if (typeof mails === "string") return mails;
+  const dir = attachmentDir(api, ctx, mails[0].conversationId);
   const counter = { next: 1 };
   const parts = [DATA_NOTE];
   for (const mail of mails) {
@@ -306,15 +323,19 @@ const readTools: ToolSpec[] = [
     name: "outlook_read",
     description:
       "Read one Outlook mail by id (from outlook_search), or with conversation true the whole conversation, oldest first. " +
+      "conversation_id reads a conversation too, and stays right when its mail is moved. " +
       "Attachments are saved to disk and their paths listed.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "The message id outlook_search gave." },
         conversation: { type: "boolean", description: "Read every message of its conversation." },
+        conversation_id: {
+          type: "string",
+          description: "Instead of id: the conversation to read whole, from outlook_read.",
+        },
         account: ACCOUNT_PROPERTY,
       },
-      required: ["id"],
       additionalProperties: false,
     },
     run: readText,
@@ -374,7 +395,15 @@ export function outlookTools(
   getApi: () => ExtensionApi | null,
   deps: ToolDeps = {},
 ): ExtensionTool[] {
-  const specs = [...readTools, ...composeTools, ...changeTools, ...apiTools, docsTool, signInTool];
+  const specs = [
+    ...readTools,
+    ...composeTools,
+    ...changeTools,
+    ...apiTools,
+    docsTool,
+    linkTool,
+    signInTool,
+  ];
   return specs.map((spec) => ({
     name: spec.name,
     description: spec.description,

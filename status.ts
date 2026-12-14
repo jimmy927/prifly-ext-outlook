@@ -14,9 +14,9 @@ export const STATUS_EVERY_MS = 15 * 60 * 1000;
 /** Runs `fn` every `ms`; answers a function that stops it. */
 export type Every = (fn: () => void, ms: number) => () => void;
 
-const realEvery: Every = (fn, ms) => {
+export const realEvery: Every = (fn, ms) => {
   const timer = setInterval(fn, ms);
-  // The status line must not keep a process alive on its own.
+  // A timer must not keep a process alive on its own.
   if (typeof timer === "object" && timer !== null && "unref" in timer) timer.unref();
   return () => clearInterval(timer);
 };

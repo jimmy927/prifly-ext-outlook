@@ -69,9 +69,12 @@ test("activate registers the read, write, generic and docs tools", async () => {
     "outlook_mark_read",
     "outlook_api",
     "outlook_api_docs",
+    "outlook_link",
     "outlook_sign_in",
   ]);
-  expect(fake.ui).toEqual([]);
+  // A prifly without `api.state` gets the tools and no board.
+  expect(fake.shown).toEqual([]);
+  expect(fake.flags.size).toBe(0);
 });
 
 test("outlook_search lists id | date | from | subject | attachments, newest first", async () => {
@@ -121,6 +124,17 @@ test("outlook_read of a conversation reads it oldest first and saves every attac
   expect(png).toStartWith(join(folder, "mails"));
   expect([...(await readFile(png ?? ""))].slice(0, 4)).toEqual([0x89, 0x50, 0x4e, 0x47]);
   expect(await readFile(pdf ?? "", "utf8")).toBe("%PDF-1.4 fake contract");
+});
+
+test("outlook_read reads a conversation by its own id, which every mail it reads names", async () => {
+  const { fake } = setup();
+  expect(await fake.callTool("outlook_read", { id: "m2" })).toContain("Conversation: convA");
+  const answer = await fake.callTool("outlook_read", { conversation_id: "convA" });
+  expect(answer.indexOf("Hi Ada")).toBeGreaterThan(-1);
+  expect(answer.indexOf("Hi Ada")).toBeLessThan(answer.indexOf("Looks fine"));
+  expect(await fake.callTool("outlook_read", { conversation_id: "convNone" })).toBe(
+    "There is no mail in that conversation.",
+  );
 });
 
 test("a forwarded mail is saved as .eml and a reference attachment stays a link", async () => {

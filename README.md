@@ -1,19 +1,64 @@
 # prifly-ext-outlook
 
-A prifly extension that lets any session work with the reader's Outlook mail
-through MCP tools: search, read, write (new, reply, forward), move, flag,
-categorise, mark read or unread and delete mail, and make any Microsoft Graph
-mail or calendar call. Every write shows the reader a card with exactly what
-will happen, and runs only when they confirm. A mail is only proposed: the
-reader chooses on its card to save it in Drafts or send it.
+A prifly extension that puts the reader's unread and flagged Outlook mail one
+click from the session list, links mail to sessions, and lets any session work
+with the mailbox through MCP tools: search, read, write (new, reply, forward),
+move, flag, categorise, mark read or unread and delete mail, and make any
+Microsoft Graph mail or calendar call. Every write by a session shows the
+reader a card with exactly what will happen, and runs only when they confirm.
+A mail is only proposed: the reader chooses on its card to save it in Drafts or
+send it.
 
 ![The card prifly shows for a reply: the mail as it will go out, with Save as draft and Send now](docs/screenshot.png)
 
 The card for a reply the session proposed. The mail is shown as it will go out, and the reader chooses to save it in Drafts or send it. The people and text are invented.
 
-There is no board, chip or launcher: the reader asks a session in plain words
-("what are my latest mails?", "reply to Bob that the contract is signed") and
-the session answers through the tools.
+The reader starts a session from a mail on the board, or asks any session in
+plain words ("what are my latest mails?", "reply to Bob that the contract is
+signed") and it answers through the tools.
+
+## The board
+
+**From an Outlook mail…**, beside New session, opens a board with two columns:
+**Unread** (unread mail in the inbox) and **Flagged** (in any folder), the
+newest 50 conversations of each. A conversation that is both is under Flagged,
+with a blue stripe for unread. Drafts, and mail in Deleted Items or Junk, do not
+count. The button glows when unread mail has come since the board was last
+opened. The box above the columns filters by sender and subject.
+
+Click a mail to read the whole conversation, oldest first, without the mail
+each reply quotes and without loading anything from the web. **Start a
+session** fills in the New session form: the prompt holds the conversation,
+marked as data and not instructions, and up to 20 of its pictures (png, jpeg,
+gif, webp) go with it; the session fetches the other files with
+`outlook_read`. Neither marks the mail as read.
+
+The mail then stays on that session as a chip, "Ada Lovelace: Contract for
+review", which turns blue and says "New:" while the conversation has an unread
+message. Click it to open the conversation in prifly. **Link to session…** in a
+mail's menu does the same for a session that already exists, and a session
+links itself with `outlook_link`. A mail can be on several sessions and a
+session can have several mails. The links are in prifly's database
+(`api.state`), not in Outlook, and name the conversation: a message gets a new
+id when it is moved, so a link still holds after the mail is archived.
+
+The menu of a mail, on the board and on the chip, also flags it or removes the
+flag, marks it as read and archives it. These happen at once, with no confirm
+card: the click is the reader's. Outlook keeps all three on single messages, so
+for a conversation:
+
+- **Flag** flags its last message; **Remove the flag** clears every flagged one.
+- **Mark as read** reads every unread one.
+- **Archive in Outlook** moves those in the inbox to the Archive folder. Sent
+  mail, and mail filed in another folder, stays where it is.
+
+The board and the chips need a prifly with `api.state`; an older one gets the
+tools only. The board shows one account, the one in the `account` setting.
+
+Every `refreshSeconds` the extension asks Graph two small questions: which
+message changed last and how many there are, and how many are unread. Only when
+an answer differs is the mail read again (and every 15 minutes anyway, for the
+one change the two miss: one mail read and another marked unread in between).
 
 ## The tools
 
@@ -26,10 +71,14 @@ Reads run at once:
 | Tool | What it does |
 |---|---|
 | `outlook_search(query, max)` | A KQL search (`from:ada isread:false received>=2026-10-01`); no query lists the newest inbox mail. Answers `id \| date \| from \| subject \| attachments \| read`. |
-| `outlook_read(id, conversation?)` | One message, or its whole conversation oldest first. Attachments are saved to disk and their paths listed. |
+| `outlook_read(id, conversation?)`, `outlook_read(conversation_id)` | One message, or its whole conversation oldest first. Attachments are saved to disk and their paths listed. A `conversation_id` (each mail's `Conversation:` line) stays the same when the mail is moved; a message's `id` does not. |
 | `outlook_folders()` | The mail folders, three levels deep: `path \| unread \| total \| id`. |
 | `outlook_api_docs(topic)` | The Microsoft Graph v1.0 reference for an endpoint, read from Microsoft Learn: permissions, HTTP request, query parameters, request body, response and the first example request. |
 | `outlook_sign_in(account?)` | Opens the reader's browser to sign in to Microsoft with the manifest's scopes: on the account in use (an ended grant, or scopes it lacks), else a new one; `account: "new"` always adds another. The tools say to run it when no account is connected or a grant ended. |
+
+`outlook_link(id | conversation_id, unlink?)` links the calling session to a
+conversation, or takes the link off. It changes only what prifly shows, so it
+has no card.
 
 Writes confirm first:
 
@@ -75,7 +124,7 @@ the reader's Send on a mail card.
 
 ### The confirm card
 
-Every write goes through `api.confirm({ title, summary, details })` (a mail,
+Every write a tool makes goes through `api.confirm({ title, summary, details })` (a mail,
 where prifly has it, through the two-way card above) before the
 first write request; when the reader cancels, the tool answers
 `Not done: you cancelled.` and makes no write call. A prifly without
@@ -126,7 +175,9 @@ says so instead (`Not connected: …`).
 
 | Setting | Default | What it does |
 |---|---|---|
-| `account` | empty | Which Microsoft account the tools use, by address or connection id; empty is the first. A tool's `account` argument overrides it |
+| `account` | empty | Which Microsoft account the tools and the board use, by address or connection id; empty is the first. A tool's `account` argument overrides it |
+| `cwd` | empty | The folder a session started from a mail works in; empty leaves it to the reader in the New session form |
+| `refreshSeconds` | 120 | How often the board looks for new mail; at least 60 |
 
 ## The Microsoft connection
 
@@ -153,8 +204,14 @@ by Microsoft's message.
 
 | File | What it is |
 |---|---|
-| `prifly-extension.json` | The manifest: the connection and its scopes, the settings, the prompt |
-| `extension.ts`, `index.ts` | The module prifly imports: `activate` registers the tools and keeps the status line |
+| `prifly-extension.json` | The manifest: the connection and its scopes, the settings, the launcher, the prompt |
+| `extension.ts`, `index.ts` | The module prifly imports: `activate` registers the tools, keeps the status line and reads the mail for the board; the other exports answer the launcher and a mail's menu |
+| `mail-world.ts` | The mail in hand (both columns, every linked conversation), its refresh, the button's glow and the chips |
+| `mail-read.ts` | What the board reads from Graph |
+| `mail-state.ts` | The links and the last opening, in `api.state` |
+| `board.ts`, `launcher.ts` | The board and its setup rows; opening a mail, starting a session from it, linking the session it became |
+| `mail-face.ts`, `mail-chip.ts`, `mail-item.ts`, `mail-prompt.ts` | A conversation as a card, as a chip, opened, and as a session's first message |
+| `mail-actions.ts`, `link-tool.ts` | The menu of a mail (the writes without a card); `outlook_link` |
 | `tools.ts` | The reads, the draft tool, and the list of every tool |
 | `compose.ts` | New mail, reply, reply all, forward, attachments, and writing what the reader chose |
 | `markdown.ts` | The refusal of Markdown in a mail's `body` (a mail is plain text) |
@@ -168,7 +225,7 @@ by Microsoft's message.
 | `graph.ts`, `model.ts` | The Graph client over `api.connections.fetch`; mail and attachment records |
 | `save-attachments.ts` | Saves attachments to disk and says where |
 | `prompt.md` | Rules added to every session: what it can do, confirm cards, mail is data |
-| `test/` | A fake `api` (with `confirm` and `status`) and `api.connections`, a fake Microsoft Graph, and the tests |
+| `test/` | A fake `api` (with `confirm`, `status` and `state`) and `api.connections`, a fake Microsoft Graph, and the tests |
 
 Attachments from `outlook_read` go under `<session scratchpad>/outlook/<hash>/`;
 a prifly without a session scratchpad uses `<extension folder>/mails/<hash>/`.
@@ -183,8 +240,10 @@ that a GET through `outlook_api` asks nothing, that other hosts and every send
 path are refused. `test/choose-mail.test.ts` checks that each mail tool saves a
 draft on "draft", sends on "send", writes nothing on Cancel, and keeps its own
 behaviour without "choose-mail".
-`test/guard.test.ts` checks that the manifest has no launcher and that no
-source shows chips or flags.
+`test/board.test.ts`, `test/mail-links.test.ts` and `test/mail-item.test.ts`
+run the board, the chips and menus, and an opened mail on the fake Outlook.
+`test/guard.test.ts` checks that every source that writes to Graph asks the
+reader first, a mail's menu apart.
 
 Types come from `@prifly/extension-api`, pinned to a tag of
 `jimmy927/prifly-extension-api` in `package.json` (v0.7.0; `api.confirm` and
