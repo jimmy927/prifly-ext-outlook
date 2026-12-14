@@ -42,7 +42,20 @@ test("whole words, case-insensitive, diacritics significant", async () => {
   // A prefix of a word is not the word.
   expect(await ok("And", "Hej And")).toContain('"And" is not in mail a');
   // NFC: a decomposed name matches the composed one.
-  expect(await ok("André", "Hej André")).toBeNull();
+  expect(await ok("André", "Hej André")).toBeNull();
+});
+
+test("addresses and links in a sender's body are no written names", async () => {
+  const opened = mailbox([
+    "a",
+    "Göran Persson",
+    "Regards\nGöran Persson\ngoran.persson@example.com\nlinkedin.com/in/goran\nhttps://example.com/goran\ngöran.persson@exempel.se, goran.se",
+  ]);
+  const ok = (name: string) => check(opened, `Hej ${name}`, [{ name, source: source("a") }]);
+  const refused = await ok("Goran");
+  expect(refused).toContain('"Goran" is not in mail a');
+  expect(refused).toContain('"Göran"');
+  expect(await ok("Göran")).toBeNull();
 });
 
 test("a full name is adjacent words or Surname, First; hyphens and apostrophes stay inside names", async () => {

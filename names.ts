@@ -5,8 +5,9 @@
  * reader's card.
  *
  * Pure parts: the evidence a message gives, matching a name against it, and
- * finding the capitalised words and full names a mail leaves uncovered. `checkMailNames` fetches the mail sources
- * and answers the problems in one text, or null when the mail may be shown.
+ * finding the capitalised words and full names a mail leaves uncovered.
+ * `checkMailNames` fetches the mail sources and answers the problems in one
+ * text, or null when the mail may be shown.
  */
 
 import { failureText } from "./auth";
@@ -67,6 +68,19 @@ export function ownText(body: string): string {
   return kept.join("\n");
 }
 
+/**
+ * A body without its addresses and links, which spell names without their
+ * diacritics and are no written source. `cleaned` knows ASCII addresses and
+ * links that start with a scheme or `www.`; bare ones ("linkedin.com/in/goran")
+ * go here first.
+ */
+const prose = (body: string): string =>
+  cleaned(
+    body
+      .replace(/[^\s<>()[\]]*@[^\s<>()[\]]+/g, " ")
+      .replace(/[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.[a-z]{2,}(?![\p{L}\p{N}])(?:\/\S*)?/gu, " "),
+  );
+
 /** Who the reader is in their mailbox: their addresses, lower-cased, and the Sent Items folder. */
 export type Reader = { addresses: Set<string>; sentFolder: string };
 
@@ -85,7 +99,7 @@ const byReader = (mail: ThreadMail, reader: Reader): boolean =>
 export function messageEvidence(mail: ThreadMail, reader: Reader): string[] {
   const texts = displayNames([mail.from]);
   if (byReader(mail, reader)) return texts;
-  return [...texts, ...displayNames(mail.to), ...displayNames(mail.cc), ownText(mail.own)];
+  return [...texts, ...displayNames(mail.to), ...displayNames(mail.cc), prose(ownText(mail.own))];
 }
 
 /**
