@@ -95,6 +95,34 @@ Writes confirm first:
 | `outlook_mark_read(id \| ids, read?)` | Read, or with `read: false` unread. |
 | `outlook_api(method, path, query?, body?)` | Any Graph call. A GET runs at once; POST, PATCH, PUT and DELETE confirm with the method, URL and body. It never sends mail: a `sendMail`, `send`, `reply`, `replyAll` or `forward` call is refused without a card. |
 
+### Names need a written source
+
+Sessions are dictated to, so a name in a session is often misspelled. The five
+mail tools therefore take `names`, an array of `{ name, source }` (`[]` when the
+mail has none), and `not_names`, capitalised words that are not people
+(companies, products, places, German nouns). A source is:
+
+- `{ kind: "mail", id }`: a conversation or message id. The tool reads it and
+  checks the name: whole words, case-insensitive, diacritics significant, a full
+  name as adjacent words or "Surname, First". Evidence is the From display name;
+  for mail the reader did not write also the To and Cc names and what the sender
+  wrote themselves. Mail the reader wrote (from their address or an alias, in
+  Sent Items, or a draft) gives its From name only, and quoted history nothing.
+- `{ kind: "other", where }`: a written source outside the mailbox, which the
+  tool cannot open.
+- `{ kind: "reader" }`: the reader chose the spelling when asked.
+
+In a reply or forward, the From names of the conversation being answered need no
+entry. Every capitalised word in the subject (new mail) and the text (a
+forward's own note, not the forwarded mail) must be covered, except addresses,
+links, words with digits, all-caps acronyms, weekdays and months in Swedish,
+English and German (so Jan or Maj pass unchecked), and, where a sentence or line
+starts, common function words, greetings and sign-offs. Words written next to
+each other must be one name in one source, so "Anna Berg" and "Per Karlsson" do
+not make "Anna Karlsson". Recipients are not scanned: the tools take bare
+addresses only. A mail that fails is refused with every problem listed, before
+any card and any write. What the reader edits on the card is not checked.
+
 ### Who decides draft or send
 
 The five mail tools (`outlook_send`, `outlook_reply`, `outlook_reply_all`,
@@ -213,8 +241,10 @@ by Microsoft's message.
 | `mail-face.ts`, `mail-chip.ts`, `mail-item.ts`, `mail-prompt.ts` | A conversation as a card, as a chip, opened, and as a session's first message |
 | `mail-actions.ts`, `link-tool.ts` | The menu of a mail (the writes without a card); `outlook_link` |
 | `tools.ts` | The reads, the draft tool, and the list of every tool |
-| `compose.ts` | New mail, reply, reply all, forward, attachments, and writing what the reader chose |
+| `compose.ts` | New mail, reply, reply all, forward, and writing what the reader chose |
+| `outgoing-files.ts` | The local files a mail attaches |
 | `markdown.ts` | The refusal of Markdown in a mail's `body` (a mail is plain text) |
+| `names.ts`, `name-args.ts`, `name-words.ts` | The name check of a proposed mail: sources and matching; the `names` arguments; the words of a mail |
 | `changes.ts` | Move, delete, categories, flags, read state |
 | `api-tool.ts` | `outlook_api`: the URL check, the send refusal, the scopes, the confirm |
 | `docs.ts` | `outlook_api_docs`: topic to page, the Learn page as text |

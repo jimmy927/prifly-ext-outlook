@@ -14,7 +14,12 @@ const DRAFT = mail({
   receivedDateTime: "2026-10-11T10:00:00Z",
 });
 
-const SEND = { to: ["bob@example.com"], subject: "Lunch?", body: "Noon?" };
+const SEND = {
+  to: ["bob@example.com"],
+  subject: "Lunch?",
+  body: "Noon?",
+  not_names: ["Lunch", "Noon"],
+};
 
 function world(options: Parameters<typeof setup>[0]) {
   const w = setup(options);
@@ -161,6 +166,7 @@ test("outlook_draft_reply replace_draft_id: one PATCH carries the edited subject
   const answer = await w.fake.callTool("outlook_draft_reply", {
     body: "New text",
     replace_draft_id: "d1",
+    not_names: ["New"],
   });
   expect(w.writes()).toEqual(["PATCH /me/messages/d1", "POST /me/messages/d1/send"]);
   expect(w.bodyOf("PATCH /me/messages/d1")).toEqual({
@@ -176,6 +182,7 @@ test("outlook_draft_reply replace_draft_id: unedited, the PATCH is the body alon
   const answer = await w.fake.callTool("outlook_draft_reply", {
     body: "New text",
     replace_draft_id: "d1",
+    not_names: ["New"],
   });
   expect(w.bodyOf("PATCH /me/messages/d1")).toEqual({
     body: { contentType: "text", content: "New text" },
@@ -189,7 +196,7 @@ const EVERY: [string, Record<string, unknown>][] = [
   ["outlook_reply_all", { id: "m3", body: "Thanks all." }],
   ["outlook_forward", { id: "m1", to: ["dana@example.com"], body: "FYI" }],
   ["outlook_draft_reply", { id: "m1", body: "A draft" }],
-  ["outlook_draft_reply", { body: "New text", replace_draft_id: "d1" }],
+  ["outlook_draft_reply", { body: "New text", replace_draft_id: "d1", not_names: ["New"] }],
 ];
 
 for (const [tool, args] of EVERY) {

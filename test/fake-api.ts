@@ -26,6 +26,15 @@ import type {
   SettingValues,
 } from "@prifly/extension-api";
 
+/** The tools that propose a mail, and so take `names`. */
+const MAIL_TOOLS = [
+  "outlook_send",
+  "outlook_reply",
+  "outlook_reply_all",
+  "outlook_forward",
+  "outlook_draft_reply",
+];
+
 /** A connected account the fake knows, with the scopes it was granted. */
 export type FakeAccount = { id: string; provider: string; account: string; scopes: string[] };
 
@@ -167,6 +176,8 @@ export type FakeApi = {
     args: Record<string, unknown>,
     pick?: ExtensionPickAnswer,
   ) => Promise<string>;
+  /** `callTool` with the arguments left as they are. */
+  callAsIs: FakeApi["callTool"];
   /** Every confirm card the extension showed, in order. */
   confirms: ConfirmSpec[];
   /** What the next confirm card answers: true is Confirm, false is Cancel. */
@@ -219,7 +230,7 @@ export function fakeApi(
   } = {},
 ): FakeApi {
   let tools: ExtensionTool[] = [];
-  const fake: Omit<FakeApi, "api" | "tools" | "callTool"> = {
+  const fake: Omit<FakeApi, "api" | "tools" | "callTool" | "callAsIs"> = {
     confirms: [],
     answer: { confirm: true },
     statuses: [],
@@ -268,7 +279,7 @@ export function fakeApi(
       state: fakeState(options.state),
     });
   }
-  const callTool: FakeApi["callTool"] = (name, args, pick = null) => {
+  const callAsIs: FakeApi["callTool"] = (name, args, pick = null) => {
     const tool = tools.find((each) => each.name === name);
     if (tool === undefined) throw new Error(`No tool ${name} registered`);
     const ctx = {
@@ -279,5 +290,12 @@ export function fakeApi(
     // No scratchpad, as an older prifly gives none: a test that wants one calls the tool itself.
     return tool.call(args, ctx as never);
   };
-  return { api, tools: () => tools, callTool, ...fake };
+  // A mail tool gets `names: []` unless the arguments carry `names`: most tests are not about names.
+  const callTool: FakeApi["callTool"] = (name, args, pick) =>
+    callAsIs(
+      name,
+      MAIL_TOOLS.includes(name) && !("names" in args) ? { ...args, names: [] } : args,
+      pick,
+    );
+  return { api, tools: () => tools, callTool, callAsIs, ...fake };
 }

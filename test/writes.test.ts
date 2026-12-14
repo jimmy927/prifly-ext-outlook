@@ -33,13 +33,19 @@ const DRAFT = mail({
 
 /** Every write a tool can make, as a session would call it. */
 const WRITES: [string, Record<string, unknown>][] = [
-  ["outlook_send", { to: ["bob@example.com"], subject: "Lunch?", body: "Noon?" }],
-  ["outlook_send", { to: "bob@example.com", subject: "File", body: "Here", attachments: [] }],
+  [
+    "outlook_send",
+    { to: ["bob@example.com"], subject: "Lunch?", body: "Noon?", not_names: ["Lunch", "Noon"] },
+  ],
+  [
+    "outlook_send",
+    { to: "bob@example.com", subject: "File", body: "Here", attachments: [], not_names: ["File"] },
+  ],
   ["outlook_reply", { id: "m1", body: "Thanks, signed." }],
   ["outlook_reply_all", { id: "m3", body: "Thanks all." }],
   ["outlook_forward", { id: "m1", to: ["dana@example.com"], body: "FYI" }],
   ["outlook_draft_reply", { id: "m1", body: "A draft" }],
-  ["outlook_draft_reply", { id: "m1", body: "New text", replace_draft_id: "d1" }],
+  ["outlook_draft_reply", { id: "m1", body: "new text", replace_draft_id: "d1" }],
   ["outlook_move", { id: "m1", folder: "archive" }],
   ["outlook_delete", { ids: ["m1", "m2"] }],
   ["outlook_categories", { id: "m3", categories: ["Red"], mode: "add" }],
@@ -110,6 +116,7 @@ test("outlook_send shows the recipients, subject, body and files, then sends exa
     cc: ["dana@example.com"],
     subject: "Lunch?",
     body: "Noon at the usual place?",
+    not_names: ["Lunch", "Noon"],
     attachments: [note],
   });
   const card = fake.confirms[0];

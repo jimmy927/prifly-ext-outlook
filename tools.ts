@@ -57,6 +57,8 @@ import {
 import { linkTool } from "./link-tool";
 import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
 import { addresses, type Mail, oldestFirst, type Person, personLabel } from "./model";
+import { NAMES_PROPERTY, NOT_NAMES_PROPERTY } from "./name-args";
+import { checkMailNames } from "./names";
 import { attachmentDir, saveAttachments } from "./save-attachments";
 import { signInTool } from "./sign-in";
 
@@ -187,11 +189,14 @@ async function replaceDraft(
   api: ExtensionApi,
   opened: Opened,
   draftId: string,
-  body: string,
+  args: Record<string, unknown>,
 ): Promise<string> {
+  const body = str(args["body"]);
   const current = await message(opened.ctx, draftId);
   if (!current.ok) return failureText(current.failure, opened.account);
   if (!current.value.isDraft) return "That id is not a draft; nothing was changed.";
+  const unnamed = await checkMailNames(opened, args, { body }, current.value);
+  if (unnamed !== null) return unnamed;
   const choice = await askMail(
     api,
     {
@@ -249,9 +254,11 @@ async function draftText(api: ExtensionApi, args: Record<string, unknown>, deps:
   }
   const opened = await open(api, args, mailScopes(api, ["Mail.ReadWrite"]), deps);
   if (typeof opened === "string") return opened;
-  if (replace !== "") return replaceDraft(api, opened, replace, body);
+  if (replace !== "") return replaceDraft(api, opened, replace, args);
   const original = await message(opened.ctx, id);
   if (!original.ok) return failureText(original.failure, opened.account);
+  const unnamed = await checkMailNames(opened, args, { body }, original.value);
+  if (unnamed !== null) return unnamed;
   const all = args["all"] === true;
   if (canChooseMail(api)) return chosenReply(api, opened, original.value, all, body);
   const inReplyTo = `In reply to: ${personLabel(original.value.from)}, ${quoted(original.value.subject)}`;
@@ -373,9 +380,11 @@ const readTools: ToolSpec[] = [
           type: "string",
           description: "The id of a draft: its body is replaced instead of a new draft.",
         },
+        names: NAMES_PROPERTY,
+        not_names: NOT_NAMES_PROPERTY,
         account: ACCOUNT_PROPERTY,
       },
-      required: ["body"],
+      required: ["body", "names"],
       additionalProperties: false,
     },
     run: (api, args, _ctx, deps) => draftText(api, args, deps),

@@ -90,6 +90,7 @@ test("a body the reader edits on the card is never refused", async () => {
     to: ["bob@example.com"],
     subject: "Lunch?",
     body: "Noon?",
+    not_names: ["Lunch", "Noon"],
   });
   expect(answer).not.toStartWith("Not done");
   expect(graph.calls.filter(isWrite).length).toBe(1);

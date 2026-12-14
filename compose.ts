@@ -10,8 +10,6 @@
  * the people the card showed.
  */
 
-import { readFile, stat } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
 import type { ExtensionApi } from "@prifly/extension-api";
 import { failureText, type Scope } from "./auth";
 import {
@@ -46,75 +44,11 @@ import {
 } from "./graph";
 import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
 import { addresses, type Mail, type Person, personLabel } from "./model";
-
-/** Graph takes a file in one request up to about 4 MB, base64 included: 3 MB of file. */
-export const MAX_FILE_BYTES = 3 * 1024 * 1024;
-
-const TYPES: Record<string, string> = {
-  ".pdf": "application/pdf",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".txt": "text/plain",
-  ".csv": "text/csv",
-  ".md": "text/markdown",
-  ".html": "text/html",
-  ".json": "application/json",
-  ".zip": "application/zip",
-  ".eml": "message/rfc822",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-};
-
-function megabytes(bytes: number): string {
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function kilobytes(bytes: number): string {
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-/** The files to attach, read from disk; or why not, in which case nothing is sent. */
-export async function readFiles(paths: string[]): Promise<OutgoingFile[] | string> {
-  const files: OutgoingFile[] = [];
-  let total = 0;
-  for (const given of paths) {
-    const path = resolve(given);
-    const info = await stat(path).catch(() => null);
-    if (info === null || !info.isFile()) return `Not done: there is no file at ${path}.`;
-    total += info.size;
-    if (info.size > MAX_FILE_BYTES || total > MAX_FILE_BYTES) {
-      return (
-        `Not done: ${basename(path)} is ${megabytes(info.size)}, and attachments can be at most ` +
-        `${megabytes(MAX_FILE_BYTES)} in all here. Share a link to the file instead. Nothing was sent.`
-      );
-    }
-    const bytes = new Uint8Array(await readFile(path));
-    const contentType = TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
-    files.push({ name: basename(path), contentType, bytes });
-  }
-  return files;
-}
-
-function fileLines(files: OutgoingFile[]): string[] {
-  return files.length === 0
-    ? []
-    : [`Attachments: ${files.map((f) => `${f.name} (${kilobytes(f.bytes.length)})`).join(", ")}`];
-}
+import { NAMES_PROPERTY, NOT_NAMES_PROPERTY } from "./name-args";
+import { checkMailNames, readsMail } from "./names";
+import { cardFiles, fileLines, readFiles } from "./outgoing-files";
 
 const looksLikeAddress = (value: string) => /^[^\s@<>]+@[^\s@<>]+$/.test(value);
-
-/** The files as the card draws them, bytes included. */
-export function cardFiles(files: OutgoingFile[]): NonNullable<CardMail["attachments"]> {
-  return files.map((file) => ({
-    filename: file.name,
-    mimeType: file.contentType,
-    size: file.bytes.length,
-    bytes: file.bytes,
-  }));
-}
 
 /** Who a mail goes to, as the card's mail fields: To always, Cc and Bcc when there are any. */
 function cardPeople(
@@ -134,6 +68,7 @@ function cardPeople(
  * Mail.ReadWrite and Mail.Send where the reader may choose either.
  */
 export function mailScopes(api: ExtensionApi, own: Scope[]): Scope[] {
+  // Mail.ReadWrite covers Mail.Read, so the two-way card's pair is enough for a mail source too.
   return canChooseMail(api) ? ["Mail.ReadWrite", "Mail.Send"] : own;
 }
 
@@ -167,8 +102,12 @@ async function sendNew(api: ExtensionApi, args: Record<string, unknown>, deps: T
   if (subject.trim() === "" && body.trim() === "") return "Give a subject or a body.";
   const files = await readFiles(list(args["attachments"]));
   if (typeof files === "string") return files;
-  const opened = await open(api, args, mailScopes(api, ["Mail.Send"]), deps);
+  // A mail source has to be read, which Mail.Send alone does not allow.
+  const own: Scope[] = readsMail(args) ? ["Mail.Send", "Mail.Read"] : ["Mail.Send"];
+  const opened = await open(api, args, mailScopes(api, own), deps);
   if (typeof opened === "string") return opened;
+  const unnamed = await checkMailNames(opened, args, { subject, body });
+  if (unnamed !== null) return unnamed;
   const lines = [
     `To: ${to.join(", ")}`,
     ...(cc.length > 0 ? [`Cc: ${cc.join(", ")}`] : []),
@@ -415,6 +354,9 @@ async function answerText(
   if (!original.ok) return failureText(original.failure, opened.account);
   const answer = planAnswer(original.value, { kind, body, files, forwardTo }, opened.account);
   if (typeof answer === "string") return answer;
+  // Only what the session wrote is scanned: not the inherited subject or recipients, nor the quoted mail.
+  const unnamed = await checkMailNames(opened, args, { body }, original.value);
+  if (unnamed !== null) return unnamed;
   const { people, shown, subject } = answer;
   const lines = [
     `To: ${people.to.map(personLabel).join(", ")}`,
@@ -467,9 +409,11 @@ function replySpec(name: string, kind: ReplyKind, description: string): ToolSpec
           description: BODY_DESCRIPTION,
         },
         attachments: ATTACHMENTS,
+        names: NAMES_PROPERTY,
+        not_names: NOT_NAMES_PROPERTY,
         account: ACCOUNT_PROPERTY,
       },
-      required: kind === "forward" ? ["id", "to"] : ["id", "body"],
+      required: kind === "forward" ? ["id", "to", "names"] : ["id", "body", "names"],
       additionalProperties: false,
     },
     run: (api, args, _ctx, deps) => answerText(api, args, deps, kind),
@@ -493,9 +437,11 @@ export const composeTools: ToolSpec[] = [
         subject: { type: "string" },
         body: { type: "string", description: BODY_DESCRIPTION },
         attachments: ATTACHMENTS,
+        names: NAMES_PROPERTY,
+        not_names: NOT_NAMES_PROPERTY,
         account: ACCOUNT_PROPERTY,
       },
-      required: ["to", "subject", "body"],
+      required: ["to", "subject", "body", "names"],
       additionalProperties: false,
     },
     run: (api, args, _ctx, deps) => sendNew(api, args, deps),

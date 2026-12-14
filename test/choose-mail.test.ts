@@ -37,7 +37,7 @@ const SENDS = /^POST \/me\/(sendMail|messages\/[^/]+\/(send|reply|replyAll|forwa
 const COMPOSE: [string, Record<string, unknown>, string, "draft" | "send"][] = [
   [
     "outlook_send",
-    { to: ["bob@example.com"], subject: "Lunch?", body: "Noon?" },
+    { to: ["bob@example.com"], subject: "Lunch?", body: "Noon?", not_names: ["Lunch", "Noon"] },
     "Write an email",
     "send",
   ],
@@ -50,7 +50,12 @@ const COMPOSE: [string, Record<string, unknown>, string, "draft" | "send"][] = [
     "send",
   ],
   ["outlook_draft_reply", { id: "m1", body: "A draft" }, "Reply", "draft"],
-  ["outlook_draft_reply", { body: "New text", replace_draft_id: "d1" }, "Reply", "draft"],
+  [
+    "outlook_draft_reply",
+    { body: "New text", replace_draft_id: "d1", not_names: ["New"] },
+    "Reply",
+    "draft",
+  ],
 ];
 
 function world(choose?: string | null) {
@@ -123,6 +128,7 @@ test("outlook_send's card shows the mail and its file; saved, it is a new draft 
     cc: ["dana@example.com"],
     subject: "Notes",
     body: "Here they are.",
+    not_names: ["Notes"],
     attachments: [note],
   });
   const spec = w.chooses[0]?.spec;
@@ -171,7 +177,7 @@ test("a reply's card names the people in plain Unicode; saved, it stays a thread
       receivedDateTime: "2026-10-12T08:00:00Z",
     }),
   );
-  await w.fake.callTool("outlook_reply", { id: "m5", body: "Gärna!" });
+  await w.fake.callTool("outlook_reply", { id: "m5", body: "Gärna!", not_names: ["Gärna"] });
   const spec = w.chooses[0]?.spec;
   expect(spec?.summary).toBe(
     "“RE: Fika på fredag?” to Åsa Öberg. Save it in Drafts, or send it now.",
@@ -228,6 +234,7 @@ test("replace_draft_id: the card shows the draft as it will be; Send now updates
   const answer = await w.fake.callTool("outlook_draft_reply", {
     body: "New text",
     replace_draft_id: "d1",
+    not_names: ["New"],
   });
   expect(w.chooses[0]?.spec.summary).toBe(
     "“RE: Contract for review” to Bob Builder. Save it in Drafts, or send it now.",

@@ -192,6 +192,16 @@ export async function conversationWhole(
   return got.ok ? { ok: true, value: oldestFirst(got.value) as ThreadMail[] } : got;
 }
 
+/** One message read whole, without its files. */
+export async function messageWhole(
+  ctx: GraphContext,
+  messageId: string,
+): Promise<GraphResult<ThreadMail>> {
+  const path = `/me/messages/${encodeURIComponent(messageId)}?${query({ $select: WHOLE_SELECT })}`;
+  const got = await sendJson(ctx, path);
+  return got.ok ? { ok: true, value: threadMail(got.value) } : got;
+}
+
 /** The messages of many conversations without their text, by conversation, oldest first. */
 export async function manyConversations(
   ctx: GraphContext,
