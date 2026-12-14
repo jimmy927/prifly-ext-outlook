@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Opened } from "../common";
 import { parseNameArgs } from "../name-args";
-import { capitalisedWords } from "../name-words";
+import { capitalisedRuns, capitalisedWords } from "../name-words";
 import { checkMailNames, ownText } from "../names";
 import { body, mail, who } from "./fake-graph";
 import { ACCOUNT, setup } from "./harness";
@@ -135,6 +135,9 @@ test("English contractions are no names, but Anna's and O'Brien still are found"
   }
   // A name that is a function word is still caught after a greeting.
   expect(capitalisedWords("Hi Will,\nHej Can")).toEqual(["Will", "Can"]);
-  // A non-breaking space joins the words of a full name.
-  expect(capitalisedWords("Hej Anna Berg")).toEqual(["Anna", "Berg"]);
+});
+
+test("a non-breaking space joins the words of a full name", () => {
+  const runs = capitalisedRuns(`Hej Anna${String.fromCharCode(0xa0)}Berg`, false, new Set());
+  expect(runs.map((run) => run.map((token) => token.word))).toEqual([["Anna", "Berg"]]);
 });
