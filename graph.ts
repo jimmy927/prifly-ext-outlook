@@ -9,8 +9,8 @@
  * - a `conversationId` filter combined with `$orderby` is refused as an
  *   inefficient filter, so a conversation is sorted here too.
  *
- * The writes (send, save, reply, forward, move, PATCH) are plain functions
- * here; the tools ask the reader on a card before they call any of them.
+ * The writes (move, PATCH) are plain functions here, and those that write mail
+ * in graph-drafts.ts; the tools ask the reader on a card before they call any.
  */
 
 import type { ExtensionConnectionsApi } from "@prifly/extension-api";
@@ -32,7 +32,8 @@ const BASE = `${GRAPH_ORIGIN}/v1.0`;
 /** The longest a `Retry-After` is waited out. */
 export const MAX_WAIT_MS = 30_000;
 
-const BODY_PREFER = 'outlook.body-content-type="text"';
+const BODY_TYPE = "outlook.body-content-type";
+const BODY_PREFER = `${BODY_TYPE}="text"`;
 
 const LIST_SELECT =
   "id,conversationId,subject,from,toRecipients,receivedDateTime,isRead,isDraft,hasAttachments," +
@@ -139,9 +140,10 @@ export async function send(
 ): Promise<GraphResult<Response>> {
   const url = pathOrUrl.startsWith("https://") ? pathOrUrl : `${BASE}${pathOrUrl}`;
   const headers = new Headers(init.headers);
-  // A caller's own preference rides along with the body type.
+  // A caller's own preference rides along with the body type, unless it asks for another one.
   const own = headers.get("Prefer");
-  headers.set("Prefer", own === null ? BODY_PREFER : `${BODY_PREFER}, ${own}`);
+  if (own === null) headers.set("Prefer", BODY_PREFER);
+  else if (!own.includes(BODY_TYPE)) headers.set("Prefer", `${BODY_PREFER}, ${own}`);
   if (init.body !== undefined) headers.set("Content-Type", "application/json");
   const options = { ...init, headers };
   let answer = await attempt(ctx, url, options);
@@ -172,7 +174,7 @@ export async function sendJson(
 }
 
 /** A request whose answer has no body that matters (202 Accepted, 204 No Content). */
-async function sendNoContent(
+export async function sendNoContent(
   ctx: GraphContext,
   path: string,
   body: unknown,
@@ -383,98 +385,6 @@ export async function folders(ctx: GraphContext): Promise<GraphResult<Folder[]>>
   return good(out.slice(0, MAX_FOLDERS));
 }
 
-/** A recipient as Graph writes one. */
-function recipient(address: string): Json {
-  return { emailAddress: { address } };
-}
-
-/** A file to attach, read from disk already. */
-export type OutgoingFile = { name: string; contentType: string; bytes: Uint8Array };
-
-function fileAttachment(file: OutgoingFile): Json {
-  return {
-    "@odata.type": "#microsoft.graph.fileAttachment",
-    name: file.name,
-    contentType: file.contentType,
-    contentBytes: Buffer.from(file.bytes).toString("base64"),
-  };
-}
-
-export type NewMail = {
-  to: string[];
-  cc: string[];
-  bcc: string[];
-  subject: string;
-  body: string;
-  files: OutgoingFile[];
-};
-
-const messageJson = (mail: NewMail): Json => ({
-  subject: mail.subject,
-  body: { contentType: "Text", content: mail.body },
-  toRecipients: mail.to.map(recipient),
-  ccRecipients: mail.cc.map(recipient),
-  bccRecipients: mail.bcc.map(recipient),
-  attachments: mail.files.map(fileAttachment),
-});
-
-/** Sends a new mail at once (`sendMail`), saved to Sent Items. */
-export function sendMail(ctx: GraphContext, mail: NewMail): Promise<GraphResult<null>> {
-  return sendNoContent(ctx, "/me/sendMail", { message: messageJson(mail), saveToSentItems: true });
-}
-
-/** Saves a new mail in Drafts (`POST /me/messages`); nothing is sent. */
-export async function saveMail(ctx: GraphContext, mail: NewMail): Promise<GraphResult<Mail>> {
-  const body = JSON.stringify(messageJson(mail));
-  const answer = await sendJson(ctx, "/me/messages", { method: "POST", body });
-  return answer.ok ? good(toMail(answer.value)) : answer;
-}
-
-export type ReplyKind = "reply" | "replyAll" | "forward";
-
-const CREATE_ACTION: Record<ReplyKind, string> = {
-  reply: "createReply",
-  replyAll: "createReplyAll",
-  forward: "createForward",
-};
-
-/**
- * A threaded draft in Drafts, `comment` above the quoted mail: a reply, a
- * reply to all, or a forward to `to`. Nothing is sent until `sendDraft`.
- */
-export async function createDraft(
-  ctx: GraphContext,
-  messageId: string,
-  kind: ReplyKind,
-  comment: string,
-  to: string[] = [],
-): Promise<GraphResult<Mail>> {
-  const body = kind === "forward" ? { comment, toRecipients: to.map(recipient) } : { comment };
-  const answer = await sendJson(ctx, `/me/messages/${id(messageId)}/${CREATE_ACTION[kind]}`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-  return answer.ok ? good(toMail(answer.value)) : answer;
-}
-
-/** Adds a file (up to 3 MB) to a draft. */
-export async function addAttachment(
-  ctx: GraphContext,
-  draftId: string,
-  file: OutgoingFile,
-): Promise<GraphResult<null>> {
-  const sent = await send(ctx, `/me/messages/${id(draftId)}/attachments`, {
-    method: "POST",
-    body: JSON.stringify(fileAttachment(file)),
-  });
-  return sent.ok ? good(null) : sent;
-}
-
-/** Sends a draft. */
-export function sendDraft(ctx: GraphContext, draftId: string): Promise<GraphResult<null>> {
-  return sendNoContent(ctx, `/me/messages/${id(draftId)}/send`, {});
-}
-
 /** Moves a message to a folder (an id or a well-known name); the moved copy has a new id. */
 export async function moveMessage(
   ctx: GraphContext,
@@ -499,15 +409,4 @@ export async function patchMessage(
     body: JSON.stringify(patch),
   });
   return answer.ok ? good(toMail(answer.value)) : answer;
-}
-
-/** Replaces a draft's body with plain `body`, and its subject when one is given. */
-export function updateDraft(
-  ctx: GraphContext,
-  draftId: string,
-  body: string,
-  subject?: string,
-): Promise<GraphResult<Mail>> {
-  const text = { body: { contentType: "text", content: body } };
-  return patchMessage(ctx, draftId, subject === undefined ? text : { subject, ...text });
 }

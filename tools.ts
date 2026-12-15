@@ -4,7 +4,7 @@
  * `askMail`, where the reader chooses draft or send) and makes no write call
  * when they cancel. This file holds the reads and the draft reply,
  * and puts every tool together; the writes live in compose.ts (send, reply,
- * forward) and changes.ts (move, flag, categories, read state, delete), the
+ * forward), replace-draft.ts (new text for a draft) and changes.ts (move, flag, categories, read state, delete), the
  * generic Graph call in api-tool.ts and the reference reader in docs.ts.
  */
 
@@ -16,16 +16,13 @@ import {
   ACCOUNT_PROPERTY,
   askBody,
   askMail,
-  type CardMail,
   canChooseMail,
-  choiceSummary,
   clamp,
   DATA_NOTE,
-  inDrafts,
-  type MailCard,
+  draftSaved,
+  HTML_EDIT_NOTE,
   type Opened,
   open,
-  personName,
   quoted,
   str,
   type ToolDeps,
@@ -33,32 +30,19 @@ import {
   told,
   when,
 } from "./common";
-import {
-  answerCard,
-  composeTools,
-  mailScopes,
-  planAnswer,
-  READER_DECIDES,
-  writeAnswer,
-} from "./compose";
+import { composeTools, mailScopes, READER_DECIDES, writeAnswer, writeDraft } from "./compose";
 import { docsTool } from "./docs";
-import {
-  attachments,
-  conversation,
-  createDraft,
-  folders,
-  inbox,
-  message,
-  type ReplyKind,
-  search,
-  sendDraft,
-  updateDraft,
-} from "./graph";
+import { conversation, folders, inbox, message, search } from "./graph";
+import type { ReplyKind } from "./graph-drafts";
 import { linkTool } from "./link-tool";
-import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
-import { addresses, type Mail, oldestFirst, type Person, personLabel } from "./model";
+import { answerCard, planAnswer } from "./mail-cards";
+import { contentOf, isBlank, TEXT_PROPERTIES, writtenOf } from "./mail-content";
+import { finalContent, type MailContent, wordsOf } from "./mail-html";
+import { type Mail, oldestFirst, personLabel } from "./model";
 import { NAMES_PROPERTY, NOT_NAMES_PROPERTY } from "./name-args";
 import { checkMailNames } from "./names";
+import { pictureLines } from "./outgoing-files";
+import { replaceDraft } from "./replace-draft";
 import { attachmentDir, saveAttachments } from "./save-attachments";
 import { signInTool } from "./sign-in";
 
@@ -149,137 +133,62 @@ async function foldersText(api: ExtensionApi, args: Record<string, unknown>, dep
   return ["folder | unread | total | id", ...rows].join("\n");
 }
 
-/** The files already on a draft, as the two-way card lists them; none when prifly has no such card. */
-async function draftFiles(api: ExtensionApi, opened: Opened, draft: Mail) {
-  if (!draft.hasAttachments || !canChooseMail(api)) return [];
-  const found = await attachments(opened.ctx, draft.id);
-  return found.ok
-    ? found.value.map((each) => ({
-        filename: each.name,
-        mimeType: each.contentType,
-        size: each.size,
-      }))
-    : [];
-}
-
-/** The two-way card for a draft whose text is replaced: the draft as it will be. */
-function rewriteCard(draft: Mail, body: string, files: CardMail["attachments"]): MailCard {
-  const label = (people: Person[]) => people.map(personLabel).join(", ");
-  return {
-    title: "Reply",
-    summary: choiceSummary(
-      draft.subject,
-      [...draft.to, ...draft.cc, ...draft.bcc].map(personName),
-      files?.length ?? 0,
-    ),
-    details: `PATCH /me/messages/${draft.id}, then for Send now POST /me/messages/${draft.id}/send`,
-    mail: {
-      to: label(draft.to),
-      ...(draft.cc.length > 0 ? { cc: label(draft.cc) } : {}),
-      ...(draft.bcc.length > 0 ? { bcc: label(draft.bcc) } : {}),
-      subject: draft.subject,
-      text: body,
-      ...(files === undefined || files.length === 0 ? {} : { attachments: files }),
-    },
-  };
-}
-
-/** Refuses to overwrite anything that is not a draft: a received mail's body is not ours to change. */
-async function replaceDraft(
-  api: ExtensionApi,
-  opened: Opened,
-  draftId: string,
-  args: Record<string, unknown>,
-): Promise<string> {
-  const body = str(args["body"]);
-  const current = await message(opened.ctx, draftId);
-  if (!current.ok) return failureText(current.failure, opened.account);
-  if (!current.value.isDraft) return "That id is not a draft; nothing was changed.";
-  const unnamed = await checkMailNames(opened, args, { body }, current.value);
-  if (unnamed !== null) return unnamed;
-  const choice = await askMail(
-    api,
-    {
-      title: "Change a draft",
-      summary: `Replace the text of the draft ${quoted(current.value.subject)} in Drafts.`,
-      content: `New text:\n${body}`,
-      details: `PATCH /me/messages/${draftId}`,
-    },
-    "draft",
-    rewriteCard(current.value, body, await draftFiles(api, opened, current.value)),
-  );
-  if (typeof choice === "string") return choice;
-  // What the reader edited on the card is what the draft says; the subject is only touched when they changed it.
-  const { edited } = choice;
-  const updated = await updateDraft(
-    opened.ctx,
-    draftId,
-    edited?.text ?? body,
-    edited?.subjectChanged ? edited.subject : undefined,
-  );
-  if (!updated.ok) return failureText(updated.failure, opened.account);
-  const draft = updated.value;
-  const everyone = addresses([...draft.to, ...draft.cc, ...draft.bcc]);
-  if (choice.kind === "draft") {
-    return choice.chosen
-      ? told(choice, inDrafts(draft, everyone))
-      : told(choice, draftSaved("Draft updated", draft));
-  }
-  const sent = await sendDraft(opened.ctx, draftId);
-  if (!sent.ok) {
-    return `Not sent: ${failureText(sent.failure, opened.account)} The draft is in Drafts (id ${draftId}) with the new text.`;
-  }
-  return told(
-    choice,
-    `Sent "${draft.subject}" to ${everyone.join(", ")} from ${opened.account}. A copy is in Sent Items.`,
-  );
-}
-
-function draftSaved(what: string, draft: Mail): string {
-  const link = draft.webLink === "" ? "" : `\nOpen it in Outlook: ${draft.webLink}`;
-  return (
-    `${what} in Drafts: "${draft.subject}". Draft id: ${draft.id}${link}\n` +
-    "Nothing was sent: the reader sends it from Outlook, or outlook_reply sends a reply directly."
-  );
-}
-
 async function draftText(api: ExtensionApi, args: Record<string, unknown>, deps: ToolDeps) {
   const id = str(args["id"]);
-  const body = str(args["body"]);
   const replace = str(args["replace_draft_id"]);
-  const markdown = refuseMarkdown(body);
-  if (markdown !== null) return markdown;
-  if (body.trim() === "" || (id === "" && replace === "")) {
-    return "Give the id of the message to answer and the text of the reply.";
+  const written = writtenOf(args);
+  if (typeof written === "string") return written;
+  if (isBlank(written) || (id === "" && replace === "")) {
+    return "Not done. Give the id of the message to answer, and the text of the reply in body (plain) or html (formatted).";
   }
+  const content = await contentOf(args, written);
+  if (typeof content === "string") return content;
   const opened = await open(api, args, mailScopes(api, ["Mail.ReadWrite"]), deps);
   if (typeof opened === "string") return opened;
-  if (replace !== "") return replaceDraft(api, opened, replace, args);
+  if (replace !== "") return replaceDraft(api, opened, replace, args, content);
   const original = await message(opened.ctx, id);
   if (!original.ok) return failureText(original.failure, opened.account);
-  const unnamed = await checkMailNames(opened, args, { body }, original.value);
+  const unnamed = await checkMailNames(opened, args, { body: wordsOf(content) }, original.value);
   if (unnamed !== null) return unnamed;
   const all = args["all"] === true;
-  if (canChooseMail(api)) return chosenReply(api, opened, original.value, all, body);
-  const inReplyTo = `In reply to: ${personLabel(original.value.from)}, ${quoted(original.value.subject)}`;
+  const reply = canChooseMail(api) ? chosenReply : confirmedReply;
+  return reply(api, opened, original.value, all, content);
+}
+
+/** A reply draft on an older prifly's confirm card: saved in Drafts when the reader confirms. */
+async function confirmedReply(
+  api: ExtensionApi,
+  opened: Opened,
+  original: Mail,
+  all: boolean,
+  content: MailContent,
+): Promise<string> {
+  const isHtml = content.html !== undefined;
+  const inReplyTo = `In reply to: ${personLabel(original.from)}, ${quoted(original.subject)}`;
   const asked = await askBody(
     api,
     {
       title: "Save a reply draft",
-      summary: `Save a ${all ? "reply-all" : "reply"} to ${quoted(original.value.subject)} in Drafts, not sent.`,
-      content: `${inReplyTo}\n\n${body}`,
-      details: `POST /me/messages/${id}/${all ? "createReplyAll" : "createReply"}`,
+      summary: `Save a ${all ? "reply-all" : "reply"} to ${quoted(original.subject)} in Drafts, not sent.`,
+      content: [inReplyTo, ...pictureLines(content), "", content.text].join("\n"),
+      details: `POST /me/messages/${original.id}/${all ? "createReplyAll" : "createReply"}`,
     },
-    body,
-    [inReplyTo],
+    content.text,
+    [inReplyTo, ...pictureLines(content), ...(isHtml ? [HTML_EDIT_NOTE] : [])],
   );
   if (typeof asked === "string") return asked;
-  const created = await createDraft(opened.ctx, id, all ? "replyAll" : "reply", asked.text);
-  if (!created.ok) return failureText(created.failure, opened.account);
-  const saved = draftSaved("Reply draft saved", created.value);
-  if (asked.text === body) return saved;
-  const edited = { subject: created.value.subject, text: asked.text, subjectChanged: false };
-  return told({ kind: "draft", chosen: false, edited }, saved);
+  const { text } = asked;
+  const plain = isHtml ? { plain: true as const } : {};
+  const edited =
+    text === content.text ? undefined : { subject: "", text, subjectChanged: false, ...plain };
+  const kind = all ? "replyAll" : "reply";
+  const made = await writeDraft(opened, original, kind, finalContent(content, edited));
+  if (typeof made === "string") return made;
+  if (made.failed !== null) return `Not finished: ${made.failed}`;
+  const saved = draftSaved("Reply draft saved", made.draft);
+  if (edited === undefined) return saved;
+  const now = { ...edited, subject: made.draft.subject };
+  return told({ kind: "draft", chosen: false, edited: now }, saved);
 }
 
 /**
@@ -292,10 +201,10 @@ async function chosenReply(
   opened: Opened,
   original: Mail,
   all: boolean,
-  body: string,
+  content: MailContent,
 ): Promise<string> {
   const kind: ReplyKind = all ? "replyAll" : "reply";
-  const answer = planAnswer(original, { kind, body, files: [], forwardTo: [] }, opened.account);
+  const answer = planAnswer(original, { kind, content, files: [], forwardTo: [] }, opened.account);
   if (typeof answer === "string") return answer;
   const card = answerCard(answer, opened.account);
   // Without "choose-mail" this spec would be a confirm card; askMail is only reached with it.
@@ -371,20 +280,21 @@ const readTools: ToolSpec[] = [
           type: "string",
           description: "The id of the message to answer; ignored when replace_draft_id is given.",
         },
-        body: { type: "string", description: BODY_DESCRIPTION },
+        ...TEXT_PROPERTIES,
         all: {
           type: "boolean",
           description: "Reply to everyone on the mail (default: the sender).",
         },
         replace_draft_id: {
           type: "string",
-          description: "The id of a draft: its body is replaced instead of a new draft.",
+          description:
+            "The id of a draft: its text is replaced instead of a new draft made. With html the mail it quotes is kept where it can be told from the old text (the answer says when not); with body the whole text is replaced.",
         },
         names: NAMES_PROPERTY,
         not_names: NOT_NAMES_PROPERTY,
         account: ACCOUNT_PROPERTY,
       },
-      required: ["body", "names"],
+      required: ["names"],
       additionalProperties: false,
     },
     run: (api, args, _ctx, deps) => draftText(api, args, deps),

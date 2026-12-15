@@ -6,7 +6,8 @@
  * every answer is `choose` (null for Cancel). Given `edit`, it has the
  * editable card ("choose-mail-edit") instead: `edit` is the answer, or
  * receives the mail on the card and answers with the choice and the
- * subject and text as the reader left them. Given `confirmEdit`, its
+ * subject and text as the reader left them; `editHtml` gives it the in-place
+ * edit of an HTML mail too ("choose-mail-edit-html"). Given `confirmEdit`, its
  * confirm card has editable content ("confirm-edit"): the edited text, or a
  * function of the content, or null for Cancel.
  */
@@ -32,13 +33,14 @@ export const isWrite = (call: string) => !call.startsWith("GET ");
 export type Chosen = { spec: ConfirmSpec & { mail: CardMail }; writesBefore: number };
 
 /** What the editable card answers: the choice and the mail as the reader left it. */
-export type EditAnswer = { choice: string; subject: string; text: string } | null;
+export type EditAnswer = { choice: string; subject: string; text: string; html?: string } | null;
 
 export function setup(
   options: {
     accounts?: FakeAccount[];
     deps?: ToolDeps;
     choose?: string | null;
+    editHtml?: boolean;
     edit?: EditAnswer | ((mail: CardMail) => EditAnswer);
     confirmEdit?: string | null | ((content: string) => string | null);
   } = {},
@@ -68,7 +70,11 @@ export function setup(
   const { edit, confirmEdit } = options;
   if (edit !== undefined) {
     Object.assign(fake.api, {
-      features: [...(fake.api.features ?? []), "choose-mail-edit"],
+      features: [
+        ...(fake.api.features ?? []),
+        "choose-mail-edit",
+        ...(options.editHtml === true ? ["choose-mail-edit-html"] : []),
+      ],
       chooseMailEdit: async (spec: Chosen["spec"]) => {
         chooses.push({ spec, writesBefore: graph.calls.filter(isWrite).length });
         return typeof edit === "function" ? edit(spec.mail) : edit;

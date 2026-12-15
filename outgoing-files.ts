@@ -1,9 +1,10 @@
-/** The local files a mail attaches: reading them, and how a card names them. */
+/** The local files a mail attaches: reading them, and how a card names them and the pictures in its text. */
 
 import { readFile, stat } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import type { CardMail } from "./common";
-import type { OutgoingFile } from "./graph";
+import type { OutgoingFile } from "./graph-drafts";
+import type { MailContent } from "./mail-html";
 
 /** Graph takes a file in one request up to about 4 MB, base64 included: 3 MB of file. */
 export const MAX_FILE_BYTES = 3 * 1024 * 1024;
@@ -26,7 +27,7 @@ const TYPES: Record<string, string> = {
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
-function megabytes(bytes: number): string {
+export function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
@@ -61,6 +62,16 @@ export function fileLines(files: OutgoingFile[]): string[] {
   return files.length === 0
     ? []
     : [`Attachments: ${files.map((f) => `${f.name} (${kilobytes(f.bytes.length)})`).join(", ")}`];
+}
+
+/** The lines of a confirm card that say a mail is formatted and list its pictures; none for a plain mail. */
+export function pictureLines({ html, images }: MailContent): string[] {
+  if (html === undefined) return [];
+  const named = images.map((each) => `${each.name} (${kilobytes(each.bytes.length)})`);
+  return [
+    ...(named.length === 0 ? [] : [`Pictures in the text: ${named.join(", ")}`]),
+    "Formatted as HTML; this is its text.",
+  ];
 }
 
 /** The files as the card draws them, bytes included. */

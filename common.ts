@@ -14,6 +14,7 @@ import type {
 } from "@prifly/extension-api";
 import { resolveAccess, type Scope } from "./auth";
 import type { GraphContext, Wait } from "./graph";
+import { mailText } from "./mail-layout";
 import type { MailWorld } from "./mail-world";
 import { type Mail, personLabel } from "./model";
 
@@ -126,7 +127,8 @@ export async function ask(api: ExtensionApi, spec: ConfirmSpec): Promise<string 
 
 /**
  * A mail as prifly's card draws it (extension API v0.8.0+, `bytes` on a file
- * from v0.10.0): not in the v0.7.0 types this builds against.
+ * from v0.10.0). `html` shows its pictures as `cid:<id>`, and `text` is then
+ * the HTML's text. A picture's `name` is the one its marker had.
  */
 export type CardMail = {
   from?: string;
@@ -137,15 +139,26 @@ export type CardMail = {
   draft?: boolean;
   text: string;
   html?: string;
-  images?: { id: string; mimeType: string; bytes: Uint8Array }[];
+  images?: { id: string; mimeType: string; bytes: Uint8Array; name?: string }[];
   attachments?: { filename: string; mimeType: string; size: number; bytes?: Uint8Array }[];
 };
 
 /** What becomes of a mail: saved in Drafts, or sent. */
 export type MailKind = "draft" | "send";
 
-/** What the reader changed on an editable card: the subject and text as they now stand. */
-export type MailEdit = { subject: string; text: string; subjectChanged: boolean };
+/**
+ * What the reader changed on an editable card: the subject and text as they
+ * now stand. `html` is set when they changed an HTML mail in place (`text` is
+ * then its text), `plain` when they changed an HTML mail's text in a plain
+ * text box, which leaves nothing of its formatting.
+ */
+export type MailEdit = {
+  subject: string;
+  text: string;
+  subjectChanged: boolean;
+  html?: string;
+  plain?: true;
+};
 
 /**
  * What a mail tool does, whether the reader chose it on the two-way card
@@ -154,10 +167,11 @@ export type MailEdit = { subject: string; text: string; subjectChanged: boolean 
 export type MailChoice = { kind: MailKind; chosen: boolean; edited?: MailEdit };
 
 /**
- * The two-way card's own title, summary, details and mail. `note` is a last
- * paragraph of `mail.text` that is not the reader's text (a reply's line about
- * the quoted mail): taken off again from what they edit, but only while it
- * is left as it was; a line they changed stays in the text.
+ * The two-way card's own title, summary, details and mail. `note` is not the
+ * reader's text (a reply's line about the quoted mail). In a plain mail it is
+ * the last paragraph of `mail.text`: taken off again from what they edit, but
+ * only while it is left as it was; a line they changed stays in the text. For
+ * an HTML mail it is in the summary, never in `html` or `text`.
  */
 export type MailCard = {
   title: string;
@@ -170,10 +184,15 @@ export type MailCard = {
 /** prifly's two-way mail card (extension API v0.10.0), not in the v0.7.0 types. */
 type ChooseMail = (spec: ConfirmSpec & { mail: CardMail }) => Promise<MailKind | null>;
 
-/** The two-way card with subject and text editable ("choose-mail-edit"): the choice and the mail as it now stands. */
+/**
+ * The two-way card with subject and text editable ("choose-mail-edit"): the
+ * choice and the mail as it now stands. With "choose-mail-edit-html" a mail
+ * given `editHtml` is edited as HTML, and the answer has `html` when the
+ * reader changed it; a window not yet reloaded still answers a changed `text`.
+ */
 type ChooseMailEdit = (
-  spec: ConfirmSpec & { mail: CardMail },
-) => Promise<{ choice: MailKind; subject: string; text: string } | null>;
+  spec: ConfirmSpec & { mail: CardMail & { editHtml?: true } },
+) => Promise<{ choice: MailKind; subject: string; text: string; html?: string } | null>;
 
 /** The confirm card with `content` editable ("confirm-edit"): the edited text, null for Cancel. */
 type ConfirmEdit = (spec: ConfirmSpec & { content: string }) => Promise<string | null>;
@@ -206,24 +225,47 @@ function withoutNote(text: string, note: string | undefined): string {
     : text;
 }
 
-/** What the reader changed, if anything: the edited subject and text against the card's. */
-function editOf(card: MailCard, subject: string, text: string): { edited?: MailEdit } {
-  const body = withoutNote(text, card.note);
-  const subjectChanged = subject !== card.mail.subject;
-  if (!subjectChanged && body === withoutNote(card.mail.text, card.note)) return {};
-  return { edited: { subject, text: body, subjectChanged } };
+/**
+ * What the reader changed, if anything: the subject, text and HTML they left
+ * against exactly what the card showed. Changed HTML wins over the text.
+ */
+function editOf(
+  card: MailCard,
+  subject: string,
+  text: string,
+  html?: string,
+): { edited?: MailEdit } {
+  const { mail, note } = card;
+  const subjectChanged = subject !== mail.subject;
+  if (html !== undefined && html !== mail.html) {
+    return { edited: { subject, text: mailText(html), html, subjectChanged } };
+  }
+  const body = withoutNote(text, note);
+  const textChanged = body !== withoutNote(mail.text, note);
+  if (!subjectChanged && !textChanged) return {};
+  const plain = textChanged && mail.html !== undefined;
+  return { edited: { subject, text: body, subjectChanged, ...(plain ? { plain } : {}) } };
 }
+
+/** What an editable confirm card says of an HTML mail, whose text alone can be edited there. */
+export const HTML_EDIT_NOTE =
+  "If you change the text, the mail goes out as plain text, without its formatting and pictures.";
 
 /** The mail's header lines, for a confirm card whose content is only the text. */
 function headLines(card: MailCard): string[] {
   const { mail } = card;
   const files = mail.attachments ?? [];
+  const pictures = mail.images ?? [];
   return [
     `To: ${mail.to}`,
     ...(mail.cc === undefined ? [] : [`Cc: ${mail.cc}`]),
     ...(mail.bcc === undefined ? [] : [`Bcc: ${mail.bcc}`]),
     `Subject: ${mail.subject}`,
     ...(files.length === 0 ? [] : [`Attachments: ${files.map((f) => f.filename).join(", ")}`]),
+    ...(pictures.length === 0
+      ? []
+      : [`Pictures in the text: ${pictures.map((each) => each.name ?? each.id).join(", ")}`]),
+    ...(mail.html === undefined ? [] : ["Formatted as HTML; below is its text.", HTML_EDIT_NOTE]),
     ...(card.note === undefined ? [] : [card.note]),
   ];
 }
@@ -256,12 +298,17 @@ async function chooseEdited(
   shown: ConfirmSpec & { mail: CardMail },
 ): Promise<MailChoice | string> {
   const choose = (api as ExtensionApi & { chooseMailEdit: ChooseMailEdit }).chooseMailEdit;
-  const answer = await choose.call(api, shown);
+  // The one place the in-place edit of an HTML mail is asked for, and its answer read.
+  const editHtml =
+    shown.mail.html !== undefined && api.features?.includes("choose-mail-edit-html") === true;
+  const spec = editHtml ? { ...shown, mail: { ...shown.mail, editHtml } } : shown;
+  const answer = await choose.call(api, spec);
   // Anything but the reader's own "draft" or "send" is a Cancel.
   if (answer === null || typeof answer !== "object") return CANCELLED;
   if (answer.choice !== "draft" && answer.choice !== "send") return CANCELLED;
   if (typeof answer.subject !== "string" || typeof answer.text !== "string") return CANCELLED;
-  return { kind: answer.choice, chosen: true, ...editOf(card, answer.subject, answer.text) };
+  const html = editHtml && typeof answer.html === "string" ? answer.html : undefined;
+  return { kind: answer.choice, chosen: true, ...editOf(card, answer.subject, answer.text, html) };
 }
 
 /**
@@ -292,17 +339,23 @@ export async function askMail(
   const was = withoutNote(mail.text, card.note);
   const done = await askBody(api, spec, was, headLines(card));
   if (typeof done === "string") return done;
-  if (done.text === was) return { kind, chosen: false };
-  return {
-    kind,
-    chosen: false,
-    edited: { subject: mail.subject, text: done.text, subjectChanged: false },
-  };
+  return { kind, chosen: false, ...editOf(card, mail.subject, done.text) };
 }
 
 /** What the session is told when the reader edited the mail: what it now says, since that is what went out. */
 function editNote(edited: MailEdit): string {
-  return `The reader edited the mail first. Its subject now: "${edited.subject}". Its text now:\n${edited.text}`;
+  const dropped =
+    edited.plain === true
+      ? " It went from HTML to plain text: its formatting and any pictures were dropped."
+      : "";
+  return `The reader edited the mail first.${dropped} Its subject now: "${edited.subject}". Its text now:\n${edited.text}`;
+}
+
+/** What the reader had edited, for an answer that says their mail was not written: the card is gone, and their words with it. */
+export function unsavedEdit({ edited }: MailChoice): string {
+  return edited === undefined
+    ? ""
+    : `\nThe reader had edited the mail on the card. Its subject: "${edited.subject}". Its text:\n${edited.text}`;
 }
 
 /** The answer as is when the tool's name said what to do; else led by what the reader chose. Followed by what they edited. */
@@ -318,10 +371,18 @@ export function personName(person: { name: string; address: string }): string {
   return person.name.trim() === "" ? person.address : person.name;
 }
 
-/** The two-way card's summary: the subject, who it is for, the files, and the two ways. */
-export function choiceSummary(subject: string, names: string[], files: number): string {
+const counted = (n: number, noun: string) => (n === 0 ? [] : [`${n} ${noun}${n === 1 ? "" : "s"}`]);
+
+/** The two-way card's summary: the subject, who it is for, the files and pictures, and the two ways. */
+export function choiceSummary(
+  subject: string,
+  names: string[],
+  files: number,
+  pictures = 0,
+): string {
   const what = subject.trim() === "" ? "(no subject)" : `“${subject}”`;
-  const extras = files === 0 ? "" : `, with ${files} attachment${files === 1 ? "" : "s"}`;
+  const carried = [...counted(files, "attachment"), ...counted(pictures, "picture")];
+  const extras = carried.length === 0 ? "" : `, with ${carried.join(" and ")}`;
   return `${what} to ${names.join(", ")}${extras}. Save it in Drafts, or send it now.`;
 }
 
@@ -329,4 +390,13 @@ export function choiceSummary(subject: string, names: string[], files: number): 
 export function inDrafts(draft: Mail, recipients: string[]): string {
   const link = draft.webLink === "" ? "" : `\nOpen it in Outlook: ${draft.webLink}`;
   return `"${draft.subject}" to ${recipients.join(", ")} is in Drafts, not sent. Draft id: ${draft.id}${link}`;
+}
+
+/** The answer for a draft an older prifly's confirm card saved: its subject, id and link, and that nothing was sent. */
+export function draftSaved(what: string, draft: Mail): string {
+  const link = draft.webLink === "" ? "" : `\nOpen it in Outlook: ${draft.webLink}`;
+  return (
+    `${what} in Drafts: "${draft.subject}". Draft id: ${draft.id}${link}\n` +
+    "Nothing was sent: the reader sends it from Outlook, or outlook_reply sends a reply directly."
+  );
 }

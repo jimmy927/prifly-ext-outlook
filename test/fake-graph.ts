@@ -13,6 +13,7 @@
 
 import type { FakeProvider } from "./fake-api";
 import { type Entry, error, listMessages, rowOf, type StoredAttachment } from "./fake-list";
+import { asPreferred, messageRoutes, savedDraft } from "./fake-message";
 
 export const BOB = { name: "Bob Builder", address: "bob@example.com" };
 export const ADA = { name: "Ada Lovelace", address: "ada@example.com" };
@@ -37,6 +38,8 @@ export function mail(fields: Entry): Entry {
     ...fields,
   };
 }
+
+export { quoteHtml } from "./fake-message";
 
 export const body = (content: string) => ({ contentType: "text", content });
 
@@ -201,7 +204,7 @@ const CHILDREN: Entry[] = [
 ];
 
 /** The names Graph takes for a folder instead of its id. */
-const WELL_KNOWN: Record<string, string> = {
+export const WELL_KNOWN: Record<string, string> = {
   inbox: "f-inbox",
   archive: "f-archive",
   sentitems: "f-sent",
@@ -232,56 +235,13 @@ export type FakeGraph = {
   attached: Map<string, Entry[]>;
   /** Set to make the next request(s) fail. */
   fault: Fault | null;
+  /** Requests ("METHOD /path") that answer 500; null for none. */
+  failOn: RegExp | null;
+  /** The HTML body of the next draft of an answer, instead of the usual one. */
+  draftBody: Entry | null;
   /** Recipients the next created draft gets instead of the ones worked out from the original. */
   draftTo: Entry[] | null;
 };
-
-type Person = { emailAddress: { address: string } };
-const addressOf = (entry: unknown) => (entry as Person).emailAddress.address;
-const notAda = (entry: unknown) => addressOf(entry) !== ADA.address;
-
-/** A new mail as Graph saves it in Drafts from `POST /me/messages`, the `n`th draft made. */
-const savedDraft = (json: Entry, n: number): Entry =>
-  mail({
-    ...json,
-    id: `draft${n}`,
-    conversationId: `conv-draft${n}`,
-    isDraft: true,
-    parentFolderId: "f-drafts",
-    from: who(ADA),
-    receivedDateTime: "2026-10-11T10:00:00Z",
-  });
-
-/** The draft `createReply`, `createReplyAll` or `createForward` makes, the `n`th; `draftTo` overrides its recipients. */
-function answerDraft(
-  original: Entry,
-  kind: string,
-  json: Entry,
-  n: number,
-  draftTo: Entry[] | null,
-): Entry {
-  const replyTo = original["replyTo"] as Entry[];
-  const sender = replyTo.length > 0 ? replyTo : [original["from"] as Entry];
-  const others = (field: string) => (original[field] as Entry[]).filter(notAda);
-  const to: Record<string, () => Entry[]> = {
-    createReply: () => sender,
-    createReplyAll: () => [...sender, ...others("toRecipients")],
-    createForward: () => json["toRecipients"] as Entry[],
-  };
-  const cc = kind === "createReplyAll" && draftTo === null ? others("ccRecipients") : [];
-  return mail({
-    id: `draft${n}`,
-    conversationId: original["conversationId"],
-    subject: `${kind === "createForward" ? "FW" : "RE"}: ${String(original["subject"]).replace(/^RE: /, "")}`,
-    isDraft: true,
-    parentFolderId: "f-drafts",
-    from: who(ADA),
-    toRecipients: draftTo ?? to[kind]?.(),
-    ccRecipients: cc,
-    receivedDateTime: "2026-10-11T10:00:00Z",
-    body: body(String(json["comment"])),
-  });
-}
 
 /** A fake Graph over `mailbox()`; change `fault` and `messages` between calls. */
 export function fakeGraph(): FakeGraph {
@@ -313,6 +273,8 @@ export function fakeGraph(): FakeGraph {
     attached: new Map(),
     fault: null,
     draftTo: null,
+    failOn: null,
+    draftBody: null,
     provider: async (request) => {
       const url = new URL(request.url);
       const path = url.pathname.replace(/^\/v1\.0/, "");
@@ -321,7 +283,11 @@ export function fakeGraph(): FakeGraph {
       const text = request.method === "GET" ? "" : await request.text();
       const json = text === "" ? {} : (JSON.parse(text) as Entry);
       if (text !== "") graph.bodies.push({ call, body: json });
-      return route(request.method, url, path, json);
+      if (graph.failOn?.test(`${request.method} ${path}`)) {
+        return error(500, "ErrorInternalServerError", "It broke");
+      }
+      const type = request.headers.get("Prefer")?.includes('body-content-type="html"');
+      return asPreferred(route(request.method, url, path, json), type === true ? "html" : "text");
     },
   };
 
@@ -382,61 +348,9 @@ export function fakeGraph(): FakeGraph {
     const found = graph.messages.find((m) => m["id"] === id);
     if (found === undefined) return error(404, "ErrorItemNotFound", "The item was not found");
     if (method === "GET" && one[2] === undefined) return Response.json(rowOf(found, url, []));
-    return messageAnswer(method, found, one[2] ?? "", json);
+    return messages(method, found, one[2] ?? "", json);
   };
 
-  const createDraft = (found: Entry, rest: string, json: Entry): Response => {
-    const draft = answerDraft(found, rest, json, ++draftCount, graph.draftTo);
-    graph.messages.push(draft);
-    return Response.json(draft, { status: 201 });
-  };
-
-  /** What can be done to one message, by "METHOD rest-of-path". */
-  const onMessage: Record<string, (found: Entry, json: Entry) => Response> = {
-    "PATCH ": (found, json) => {
-      graph.change(String(found["id"]), json);
-      return Response.json(found);
-    },
-    "POST createReply": (found, json) => createDraft(found, "createReply", json),
-    "POST createReplyAll": (found, json) => createDraft(found, "createReplyAll", json),
-    "POST createForward": (found, json) => createDraft(found, "createForward", json),
-    "POST attachments": (found, json) => {
-      const list = graph.attached.get(String(found["id"])) ?? [];
-      list.push(json);
-      graph.attached.set(String(found["id"]), list);
-      return Response.json({ id: `att${list.length}`, ...json }, { status: 201 });
-    },
-    "POST send": (found) => {
-      Object.assign(found, { isDraft: false, parentFolderId: "f-sent" });
-      touch(found);
-      graph.sent.push(found);
-      return new Response(null, { status: 202 });
-    },
-    "POST move": (found, json) => {
-      const old = String(found["id"]);
-      const to = String(json["destinationId"]);
-      found["id"] = `${old}-moved`;
-      found["parentFolderId"] = WELL_KNOWN[to] ?? to;
-      graph.files.set(`${old}-moved`, filesOf(old));
-      graph.files.delete(old);
-      touch(found);
-      return Response.json(found, { status: 201 });
-    },
-  };
-
-  const messageAnswer = (method: string, found: Entry, rest: string, json: Entry): Response => {
-    const route = onMessage[`${method} ${rest}`];
-    return route === undefined ? attachmentAnswer(String(found["id"]), rest) : route(found, json);
-  };
-
-  const attachmentAnswer = (id: string, rest: string): Response => {
-    const stored = filesOf(id);
-    if (rest === "attachments") return Response.json({ value: stored.map((s) => s.meta) });
-    const one = /^attachments\/([^/]+)(\/\$value)?$/.exec(rest);
-    const found = stored.find((s) => s.meta["id"] === one?.[1]);
-    if (one === null || found === undefined) return error(404, "NotFound", `No route ${rest}`);
-    return one[2] === undefined ? Response.json(found.meta) : new Response(found.bytes);
-  };
-
+  const messages = messageRoutes(graph, { touch, filesOf, count: () => ++draftCount });
   return graph;
 }

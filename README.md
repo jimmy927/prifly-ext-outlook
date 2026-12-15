@@ -132,16 +132,56 @@ Writes confirm first:
 
 | Tool | What it does |
 |---|---|
-| `outlook_send(to, cc?, bcc?, subject, body, attachments?)` | A new mail: sent with `sendMail` (a copy in Sent Items), or saved with `POST /me/messages`. |
-| `outlook_reply(id, body, attachments?)`, `outlook_reply_all(...)` | A threaded reply with the original quoted below: `createReply` / `createReplyAll`, files added to that draft, then `send` when it is sent. |
-| `outlook_forward(id, to, body?, attachments?)` | A forward with the original's attachments: `createForward`, files, then `send` when it is sent. |
-| `outlook_draft_reply(id, body, all?, replace_draft_id?)` | A reply meant for Drafts; `replace_draft_id` replaces a draft's body (only a draft can be replaced). |
+| `outlook_send(to, cc?, bcc?, subject, body \| html, inline_images?, attachments?)` | A new mail: sent with `sendMail` (a copy in Sent Items), or saved with `POST /me/messages`. |
+| `outlook_reply(id, body \| html, inline_images?, attachments?)`, `outlook_reply_all(...)` | A threaded reply with the original quoted below: `createReply` / `createReplyAll`, HTML, pictures and files put in that draft, then `send` when it is sent. |
+| `outlook_forward(id, to, body? \| html?, inline_images?, attachments?)` | A forward with the original's attachments: `createForward`, HTML, pictures and files, then `send` when it is sent. |
+| `outlook_draft_reply(id, body \| html, inline_images?, all?, replace_draft_id?)` | A reply meant for Drafts; `replace_draft_id` replaces a draft's text (only a draft can be replaced). |
 | `outlook_move(id \| ids, folder)` | To a folder id, a path or name from `outlook_folders`, or a well-known name (`archive`, `junkemail`…). |
 | `outlook_delete(id \| ids)` | Moves to Deleted Items, from where it can be restored; nothing is removed for good. |
 | `outlook_categories(id \| ids, categories, mode?)` | `set` (default), `add` or `remove` categories. |
 | `outlook_flag(id \| ids, action?, due?)` | `flag` (with an optional due date), `complete` or `clear`. |
 | `outlook_mark_read(id \| ids, read?)` | Read, or with `read: false` unread. |
 | `outlook_api(method, path, query?, body?)` | Any Graph call. A GET runs at once; POST, PATCH, PUT and DELETE confirm with the method, URL and body. It never sends mail: a `sendMail`, `send`, `reply`, `replyAll` or `forward` call is refused without a card. |
+
+### Formatting and pictures
+
+A mail is plain text (`body`) or HTML (`html`); with both, `html` is the mail,
+and with neither the tool refuses (a forward may go without a note, and
+`outlook_send` takes a subject alone when `body` is given as `""`). No mail
+client draws Markdown, so Markdown in `body` is refused with a pointer to
+`html`. A plain mail goes out as plain text.
+
+`html` is plain tags with no style: `mail-layout.ts` puts one inline style on
+them that Outlook, Gmail and phones draw alike, leaves a tag with a style of its
+own alone, and makes the plain text that the card, the name check and the
+tool's answer use. A table of more than 4 columns is refused, unless it has a
+style of its own.
+
+`inline_images` is a list of `{ name, path }`: local png, jpeg or gif files,
+judged by their bytes. webp is refused, since classic Outlook cannot draw it.
+Each shows where `[image:name]` stands in the text, at its own width but at most
+680 px. A marker without a picture, a picture without a marker, two pictures of
+one name, and a missing or damaged file are refused before any card. With `body`
+the text becomes HTML that reads the same (paragraphs and line breaks), since
+plain text cannot show a picture. Pictures and attachments together are at most
+3 MB. In Graph a picture is a `fileAttachment` with `isInline` and a `contentId`
+(`prifly_` and a random part), which the HTML names as `cid:`.
+
+**The quoted mail.** Graph's `createReply`, `createReplyAll` and `createForward`
+take a comment as plain text only. An HTML answer is therefore made without one:
+the draft's body is read as HTML (with `Prefer: outlook.body-content-type="html"`;
+every other read asks for text), ours is put just inside `<body>` with an empty
+`<div id="prifly-quoted">` after it, the body is written back, and the pictures
+are added. The quoted mail and its own pictures are not touched. When a step
+fails the answer says which, that nothing was sent, and that the draft is in
+Drafts.
+
+**`replace_draft_id` with `html`** keeps the quoted mail when it can be told from
+the old text: by that `<div>`, or the `appendonsend` or `divRplyFwdMsg` Outlook
+writes, and only when nothing above it reads like a quoted mail too. Else the
+whole text is replaced, as with `body`, and the card and the answer say so. New
+pictures are added first, then the text is written, then those of our earlier
+pictures that nothing shows are removed; other files are left alone.
 
 ### Names need a written source
 
@@ -179,7 +219,7 @@ The five mail tools (`outlook_send`, `outlook_reply`, `outlook_reply_all`,
 `outlook_forward`, `outlook_draft_reply`) only propose a mail. Where prifly has
 the two-way mail card (`api.features` has "choose-mail", extension API
 v0.10.0, typed locally in `common.ts`), the
-card draws the mail (recipients, subject, text, files) under a neutral title
+card draws the mail (recipients, subject, text or HTML, pictures, files) under a neutral title
 ("Write an email", "Reply", "Forward an email") and the reader chooses Save as
 draft or Send now, whatever the tool is called. The tool's answer says which
 ("The reader saved it in Drafts: …" / "The reader sent it: …"); Cancel writes
@@ -190,7 +230,13 @@ itself. Where prifly has "choose-mail-edit" (`api.chooseMailEdit`, preferred
 over "choose-mail") the reader may also edit the subject and plain text on the
 card; what they leave is what is saved or sent (a reply's draft gets the text as
 its comment and the subject patched in), and the answer then ends with the final
-subject and text. Where there is no two-way card but "confirm-edit"
+subject and text. An HTML mail is edited in place where prifly has
+"choose-mail-edit-html" (the mail is given `editHtml: true`): the HTML the reader
+leaves goes out exactly, without the pictures they took out. Where it has not,
+or its window is an older one, the card edits the mail's text, and a changed text
+goes out as plain text without formatting or pictures, which the answer says. A
+changed subject alone keeps the HTML. A reply's line about the quoted mail is in
+the card's summary for an HTML mail, so it is never in what is edited or sent. Where there is no two-way card but "confirm-edit"
 (`api.confirmEdit`) the confirm card's content is the editable text. On an
 older prifly each tool's confirm card does what its name says.
 
@@ -209,7 +255,8 @@ first write request; when the reader cancels, the tool answers
 `api.confirm` writes nothing. What the card shows:
 
 - **Send, reply, forward:** From, To, Cc, Bcc, the subject, the attachment
-  names and sizes, and the text. For a reply, the recipients are worked out
+  names and sizes, the names of the pictures, and the text (an HTML mail as its
+  text). For a reply, the recipients are worked out
   from the original the way Outlook does it (Reply-To or the sender; for reply
   all also To and Cc, without the reader). If the draft Outlook makes is
   addressed to anyone else, it is not sent: it stays in Drafts and the answer
@@ -218,7 +265,7 @@ first write request; when the reader cancels, the tool answers
   sender, date, id) and its change, e.g. `categories Partners → Partners, Red`.
 - **`outlook_api`:** the method, the full URL and the body.
 
-Attachments are local file paths, at most 3 MB in all (one Graph request carries
+Attachments are local file paths, at most 3 MB in all with the pictures (one Graph request carries
 them); a larger file is refused before anything is asked or sent.
 
 ### `outlook_api`
@@ -292,10 +339,17 @@ by Microsoft's message.
 | `mail-actions.ts`, `link-tool.ts` | The menu of a mail (the writes without a card); `outlook_link` |
 | `find-session.ts`, `find-ids.ts`, `ask-queue.ts` | "Find its session": the finder and its prompt, the menu rows' ids, and the queue the asks go through one at a time |
 | `mail-text.ts`, `launch-status.ts` | The newest messages of a conversation as text for the model; the types of "launch-status" that the published API package lacks |
-| `tools.ts` | The reads, the draft tool, and the list of every tool |
+| `tools.ts` | The reads, the draft reply, and the list of every tool |
 | `compose.ts` | New mail, reply, reply all, forward, and writing what the reader chose |
+| `replace-draft.ts` | New text for a draft: `replace_draft_id` |
+| `mail-cards.ts` | The two-way card of a new mail, an answer and a rewritten draft |
+| `mail-content.ts` | Reads and checks `body`, `html` and `inline_images` |
+| `mail-html.ts` | The mail itself: markers, pictures, a body made HTML, and what the reader's edit leaves |
+| `mail-layout.ts` | The style of an HTML mail, its plain text, and the table too wide for a phone. The Gmail extension holds the same file byte for byte |
+| `quote.ts` | Our HTML and the quoted mail in one draft |
+| `image-kind.ts` | What a picture file is, from its bytes, and its width |
 | `outgoing-files.ts` | The local files a mail attaches |
-| `markdown.ts` | The refusal of Markdown in a mail's `body` (a mail is plain text) |
+| `markdown.ts` | The refusal of Markdown in a mail's `body` |
 | `names.ts`, `name-args.ts`, `name-words.ts` | The name check of a proposed mail: sources and matching; the `names` arguments; the words of a mail |
 | `changes.ts` | Move, delete, categories, flags, read state |
 | `api-tool.ts` | `outlook_api`: the URL check, the send refusal, the scopes, the confirm |
@@ -304,7 +358,7 @@ by Microsoft's message.
 | `status.ts` | The status line |
 | `sign-in.ts` | `outlook_sign_in`: signs in a new account, or again for the one in use, with the manifest's scopes |
 | `auth.ts` | Picks the connection, asks for missing scopes (`resolveAccess`) or only looks (`peekAccess`), turns every access state into text |
-| `graph.ts`, `model.ts` | The Graph client over `api.connections.fetch`; mail and attachment records |
+| `graph.ts`, `graph-drafts.ts`, `model.ts` | The Graph client over `api.connections.fetch`; the calls that write mail; mail and attachment records |
 | `save-attachments.ts` | Saves attachments to disk and says where |
 | `prompt.md` | Rules added to every session: what it can do, confirm cards, mail is data |
 | `test/` | A fake `api` (with `confirm`, `status` and `state`) and `api.connections`, a fake Microsoft Graph, and the tests |
@@ -322,6 +376,9 @@ that a GET through `outlook_api` asks nothing, that other hosts and every send
 path are refused. `test/choose-mail.test.ts` checks that each mail tool saves a
 draft on "draft", sends on "send", writes nothing on Cancel, and keeps its own
 behaviour without "choose-mail".
+`test/html-mail.test.ts`, `test/html-reply.test.ts`, `test/html-edit.test.ts` and
+`test/replace-html.test.ts` check HTML mails, their pictures, the quoted mail, the
+reader's edits and every step that can fail.
 `test/board.test.ts`, `test/mail-links.test.ts` and `test/mail-item.test.ts`
 run the board, the chips and menus, and an opened mail on the fake Outlook.
 `test/guard.test.ts` checks that every source that writes to Graph asks the
@@ -330,7 +387,8 @@ reader first, a mail's menu apart.
 Types come from `@prifly/extension-api`, pinned to a tag of
 `jimmy927/prifly-extension-api` in `package.json` (v0.19.0; `api.confirm` and
 `api.status` came in v0.6.0). The two-way mail card (`chooseMail`, v0.10.0) and
-its mail (`ConfirmMail`, v0.8.0) are typed locally in `common.ts`. Commit `bun.lock`.
+its mail (`ConfirmMail`, v0.8.0) are typed locally in `common.ts`, as is
+`editHtml` with the `html` of its answer, which the published package lacks. Commit `bun.lock`.
 
 ## License and contributing
 

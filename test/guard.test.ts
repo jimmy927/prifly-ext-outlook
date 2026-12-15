@@ -47,14 +47,15 @@ test("the module exports what the launcher and a mail's menu call, and nothing e
 });
 
 test("every file that calls a Graph write also asks the reader first", async () => {
-  const writers = ["compose.ts", "changes.ts", "api-tool.ts", "tools.ts"];
+  const writers = ["compose.ts", "replace-draft.ts", "changes.ts", "api-tool.ts", "tools.ts"];
   for (const { file, source } of await sources()) {
     const writes =
-      /\b(sendMail|saveMail|createDraft|sendDraft|addAttachment|moveMessage|patchMessage|updateDraft)\(|method(,|:\s*["'](POST|PATCH|PUT|DELETE))/.test(
+      /\b(sendMail|saveMail|createDraft|sendDraft|addAttachment|moveMessage|patchMessage|updateDraft|addPicture|removeAttachment|writeDraft|writeAnswer)\(|method(,|:\s*["'](POST|PATCH|PUT|DELETE))/.test(
         source,
       );
     // A mail's menu: the reader picked the item, so it is the one writer without a card.
-    if (file === "graph.ts" || file === "mail-actions.ts" || !writes) continue;
+    if (file === "graph.ts" || file === "graph-drafts.ts" || file === "mail-actions.ts" || !writes)
+      continue;
     expect(writers, file).toContain(file);
     // A plain confirm card, or for a mail the card where the reader picks draft or send.
     expect(source, file).toMatch(/await (ask|askMail)\(\s*api,/);

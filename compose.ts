@@ -1,8 +1,8 @@
 /**
  * The tools that write mail: a new mail (`sendMail`, or `POST /me/messages`
  * for a draft), and a reply, a reply to all or a forward of a mail
- * (`createReply` / `createReplyAll` / `createForward`, files added to that
- * draft, then `send` when it is sent). Each shows the reader exactly who gets
+ * (`createReply` / `createReplyAll` / `createForward`, HTML and files put in
+ * that draft, then `send` when it is sent). Each shows the reader exactly who gets
  * what on a card before the first write. Where prifly has the two-way mail
  * card, the reader chooses there to save it in Drafts or send it, whatever
  * the tool is called; an older prifly's confirm card does what the tool's
@@ -15,53 +15,42 @@ import { failureText, type Scope } from "./auth";
 import {
   ACCOUNT_PROPERTY,
   askMail,
-  type CardMail,
   canChooseMail,
-  choiceSummary,
   inDrafts,
   list,
-  type MailCard,
   type MailChoice,
   type Opened,
   open,
-  personName,
   str,
   type ToolDeps,
   type ToolSpec,
   told,
+  unsavedEdit,
 } from "./common";
+import { message, patchMessage } from "./graph";
 import {
   addAttachment,
+  addPicture,
   createDraft,
-  message,
+  draftHtml,
   type NewMail,
   type OutgoingFile,
-  patchMessage,
   type ReplyKind,
   saveMail,
   sendDraft,
   sendMail,
-} from "./graph";
-import { BODY_DESCRIPTION, refuseMarkdown } from "./markdown";
-import { addresses, type Mail, type Person, personLabel } from "./model";
+  updateDraft,
+} from "./graph-drafts";
+import { ACTION, type Answer, answerCard, newMailCard, planAnswer, quotedNote } from "./mail-cards";
+import { carriedOf, isBlank, TEXT_PROPERTIES, writtenOf } from "./mail-content";
+import { finalContent, type MailContent, wordsOf } from "./mail-html";
+import { addresses, type Mail, personLabel } from "./model";
 import { NAMES_PROPERTY, NOT_NAMES_PROPERTY } from "./name-args";
 import { checkMailNames, readsMail } from "./names";
-import { cardFiles, fileLines, readFiles } from "./outgoing-files";
+import { fileLines, pictureLines } from "./outgoing-files";
+import { aboveQuote } from "./quote";
 
 const looksLikeAddress = (value: string) => /^[^\s@<>]+@[^\s@<>]+$/.test(value);
-
-/** Who a mail goes to, as the card's mail fields: To always, Cc and Bcc when there are any. */
-function cardPeople(
-  to: string[],
-  cc: string[],
-  bcc: string[],
-): Pick<CardMail, "to" | "cc" | "bcc"> {
-  return {
-    to: to.join(", "),
-    ...(cc.length > 0 ? { cc: cc.join(", ") } : {}),
-    ...(bcc.length > 0 ? { bcc: bcc.join(", ") } : {}),
-  };
-}
 
 /**
  * The scopes a mail tool opens with: `own` for what its name does, and both
@@ -93,20 +82,24 @@ async function sendNew(api: ExtensionApi, args: Record<string, unknown>, deps: T
   const cc = list(args["cc"]);
   const bcc = list(args["bcc"]);
   const subject = str(args["subject"]);
-  const body = str(args["body"]);
-  const markdown = refuseMarkdown(body);
-  if (markdown !== null) return markdown;
+  const written = writtenOf(args);
+  if (typeof written === "string") return written;
   if (to.length === 0) return "Give at least one address in to.";
   const wrong = [...to, ...cc, ...bcc].filter((each) => !looksLikeAddress(each));
   if (wrong.length > 0) return `Not done: not an email address: ${wrong.join(", ")}.`;
-  if (subject.trim() === "" && body.trim() === "") return "Give a subject or a body.";
-  const files = await readFiles(list(args["attachments"]));
-  if (typeof files === "string") return files;
+  // A mail may be its subject alone, but only when the blank body was meant: a left-out one is a slip.
+  const subjectAlone = subject.trim() !== "" && typeof args["body"] === "string";
+  if (isBlank(written) && !subjectAlone) {
+    return 'Not done: give the mail\'s text in body (plain) or html (formatted). For a mail that is its subject alone, give a subject and body "".';
+  }
+  const carried = await carriedOf(args, written);
+  if (typeof carried === "string") return carried;
+  const { content, files } = carried;
   // A mail source has to be read, which Mail.Send alone does not allow.
   const own: Scope[] = readsMail(args) ? ["Mail.Send", "Mail.Read"] : ["Mail.Send"];
   const opened = await open(api, args, mailScopes(api, own), deps);
   if (typeof opened === "string") return opened;
-  const unnamed = await checkMailNames(opened, args, { subject, body });
+  const unnamed = await checkMailNames(opened, args, { subject, body: wordsOf(content) });
   if (unnamed !== null) return unnamed;
   const lines = [
     `To: ${to.join(", ")}`,
@@ -114,9 +107,11 @@ async function sendNew(api: ExtensionApi, args: Record<string, unknown>, deps: T
     ...(bcc.length > 0 ? [`Bcc: ${bcc.join(", ")}`] : []),
     `Subject: ${subject}`,
     ...fileLines(files),
+    ...pictureLines(content),
     "",
-    body,
+    content.text,
   ];
+  const mail: NewMail = { to, cc, bcc, subject, content, files };
   const choice = await askMail(
     api,
     {
@@ -126,45 +121,15 @@ async function sendNew(api: ExtensionApi, args: Record<string, unknown>, deps: T
       details: `POST /me/sendMail as ${opened.account}`,
     },
     "send",
-    {
-      title: "Write an email",
-      summary: choiceSummary(subject, [...to, ...cc, ...bcc], files.length),
-      details: `Save as draft: POST /me/messages. Send now: POST /me/sendMail. As ${opened.account}`,
-      mail: { ...cardPeople(to, cc, bcc), subject, text: body, attachments: cardFiles(files) },
-    },
+    newMailCard(mail, opened.account),
   );
   if (typeof choice === "string") return choice;
   // What the reader edited on the card is what is saved or sent.
-  const final = { subject: choice.edited?.subject ?? subject, body: choice.edited?.text ?? body };
-  return writeNew(opened, { to, cc, bcc, ...final, files }, choice);
+  const { edited } = choice;
+  const final = { subject: edited?.subject ?? subject, content: finalContent(content, edited) };
+  return writeNew(opened, { ...mail, ...final }, choice);
 }
 
-const notMe = (account: string) => (person: Person) =>
-  person.address.toLowerCase() !== account.toLowerCase();
-
-/** Who Outlook will address a reply to, worked out from the original as Outlook does. */
-export function replyRecipients(
-  original: Mail,
-  kind: ReplyKind,
-  account: string,
-): { to: Person[]; cc: Person[] } {
-  const sender = original.replyTo.length > 0 ? original.replyTo : [original.from];
-  if (kind === "reply") return { to: sender, cc: [] };
-  const to = [...sender, ...original.to].filter(notMe(account));
-  return { to: unique(to), cc: unique(original.cc.filter(notMe(account))) };
-}
-
-function unique(people: Person[]): Person[] {
-  const seen = new Set<string>();
-  return people.filter((person) => {
-    const key = person.address.toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-const PREFIX: Record<ReplyKind, string> = { reply: "RE", replyAll: "RE", forward: "FW" };
 const TITLE: Record<ReplyKind, string> = {
   reply: "Send a reply",
   replyAll: "Send a reply to all",
@@ -176,73 +141,11 @@ const SUMMARY: Record<ReplyKind, string> = {
   replyAll: "Send this reply to",
   forward: "Forward this mail to",
 };
-const ACTION: Record<ReplyKind, string> = {
-  reply: "createReply",
-  replyAll: "createReplyAll",
-  forward: "createForward",
-};
 
 function sameSet(a: string[], b: string[]): boolean {
   const left = new Set(a);
   const right = new Set(b);
   return left.size === right.size && [...left].every((each) => right.has(each));
-}
-
-/** A reply, reply to all or forward, worked out and ready to show and write. */
-export type Answer = {
-  kind: ReplyKind;
-  original: Mail;
-  body: string;
-  files: OutgoingFile[];
-  forwardTo: string[];
-  /** Who it goes to, as the card shows them. */
-  people: { to: Person[]; cc: Person[] };
-  /** Their addresses, lower-cased, to check the draft Outlook makes against. */
-  shown: string[];
-  subject: string;
-};
-
-/** Works out who an answer goes to and its subject, or says why it cannot be written. */
-export function planAnswer(
-  original: Mail,
-  given: { kind: ReplyKind; body: string; files: OutgoingFile[]; forwardTo: string[] },
-  account: string,
-): Answer | string {
-  const { kind } = given;
-  const people =
-    kind === "forward"
-      ? { to: given.forwardTo.map((address) => ({ name: "", address })), cc: [] }
-      : replyRecipients(original, kind, account);
-  const shown = addresses([...people.to, ...people.cc]);
-  if (shown.length === 0) return "Not done: that mail has nobody to reply to.";
-  const subject = `${PREFIX[kind]}: ${original.subject.replace(/^(re|fw|fwd|aw|sv|vs):\s*/i, "")}`;
-  return { ...given, original, people, shown, subject };
-}
-
-/** The line under the text that says the original is quoted below it. */
-const quotedNote = (original: Mail) =>
-  `(Below it: the quoted mail from ${personLabel(original.from)}, "${original.subject}".)`;
-
-/** The two-way card for an answer: a neutral title, the mail, and the calls either way makes. */
-export function answerCard(answer: Answer, account: string): MailCard {
-  const { kind, original, people, files } = answer;
-  const note = quotedNote(original);
-  return {
-    title: kind === "forward" ? "Forward an email" : "Reply",
-    summary: choiceSummary(
-      answer.subject,
-      [...people.to, ...people.cc].map(personName),
-      files.length,
-    ),
-    details: `Answers message id ${original.id}: POST /me/messages/${original.id}/${ACTION[kind]}, then for Send now POST /me/messages/<draft id>/send, as ${account}`,
-    mail: {
-      ...cardPeople(people.to.map(personLabel), people.cc.map(personLabel), []),
-      subject: answer.subject,
-      text: `${answer.body}\n\n${note}`,
-      attachments: cardFiles(files),
-    },
-    note,
-  };
 }
 
 /** The answer for an answer left in Drafts: where it is, and what to check when Outlook addressed it otherwise. */
@@ -283,11 +186,63 @@ async function finishDraft(
 }
 
 /** The choice as it stands when the reader's subject did not reach the draft: only their text is left of the edit. */
-function unrenamed(choice: MailChoice, subject: string, body: string): MailChoice {
+function unrenamed(choice: MailChoice, subject: string, proposed: MailContent): MailChoice {
   const { edited, ...rest } = choice;
-  if (edited === undefined || edited.text === body) return rest;
-  const text = { subject, text: edited.text, subjectChanged: false };
-  return { ...rest, edited: text };
+  if (edited === undefined || (edited.html === undefined && edited.text === proposed.text)) {
+    return rest;
+  }
+  return { ...rest, edited: { ...edited, subject, subjectChanged: false } };
+}
+
+/**
+ * Puts HTML in a draft Outlook just made, above the mail it quotes, and then
+ * its pictures; null when that worked, else what failed and how the draft
+ * stands. Graph takes a comment as plain text only, so the draft's own HTML
+ * is read and written back with ours inside it.
+ */
+async function fillHtml(
+  { ctx, account }: Opened,
+  draftId: string,
+  html: string,
+  images: MailContent["images"],
+): Promise<string | null> {
+  const bare = `Nothing was sent. The draft is in Drafts (id ${draftId}) with only the quoted mail, without the text.`;
+  const body = await draftHtml(ctx, draftId);
+  if (!body.ok) {
+    return `the draft Outlook made could not be read: ${failureText(body.failure, account)} ${bare}`;
+  }
+  const filled = await updateDraft(ctx, draftId, { html: aboveQuote(body.value, html) });
+  if (!filled.ok) {
+    return `the text could not be put in the draft: ${failureText(filled.failure, account)} ${bare}`;
+  }
+  for (const image of images) {
+    const added = await addPicture(ctx, draftId, image);
+    if (!added.ok) {
+      return `the picture "${image.name}" could not be added: ${failureText(added.failure, account)} Nothing was sent. The draft is in Drafts (id ${draftId}) with the text but not all its pictures and files.`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Makes the draft of an answer with its text and pictures in it. The text why
+ * there is none, or the draft with what failed after it was made (null for
+ * nothing). Only called once the reader said yes on a card.
+ */
+export async function writeDraft(
+  opened: Opened,
+  original: Mail,
+  kind: ReplyKind,
+  content: MailContent,
+  forwardTo: string[] = [],
+): Promise<{ draft: Mail; failed: string | null } | string> {
+  const { html, text, images } = content;
+  const comment = html === undefined ? text : null;
+  const created = await createDraft(opened.ctx, original.id, kind, comment, forwardTo);
+  if (!created.ok) return failureText(created.failure, opened.account);
+  const draft = created.value;
+  const failed = html === undefined ? null : await fillHtml(opened, draft.id, html, images);
+  return { draft, failed };
 }
 
 /**
@@ -302,31 +257,36 @@ export async function writeAnswer(
   const { ctx, account } = opened;
   const { original, kind, forwardTo, shown } = answer;
   // What the reader edited on the card is what the draft says.
-  const body = choice.edited?.text ?? answer.body;
-  const created = await createDraft(ctx, original.id, kind, body, forwardTo);
-  if (!created.ok) return failureText(created.failure, account);
-  // The subject Outlook gave the draft, or the reader's, which is patched in below.
-  const subject = choice.edited?.subjectChanged ? choice.edited.subject : created.value.subject;
-  const draft = { ...created, value: { ...created.value, subject } };
-  const left = `The draft is in Drafts (id ${draft.value.id}) to check and send from Outlook.`;
-  const actual = addresses([...draft.value.to, ...draft.value.cc]);
+  const content = finalContent(answer.content, choice.edited);
+  const created = await writeDraft(opened, original, kind, content, forwardTo);
+  if (typeof created === "string") return created;
   const sending = choice.kind === "send";
+  if (created.failed !== null) {
+    const why = `${created.failed}${unsavedEdit(choice)}`;
+    if (sending) return `Not sent: ${why}`;
+    return told({ kind: "draft", chosen: choice.chosen }, `Not finished: ${why}`);
+  }
+  // The subject Outlook gave the draft, or the reader's, which is patched in below.
+  const subject = choice.edited?.subjectChanged ? choice.edited.subject : created.draft.subject;
+  const draft = { ...created.draft, subject };
+  const left = `The draft is in Drafts (id ${draft.id}) to check and send from Outlook.`;
+  const actual = addresses([...draft.to, ...draft.cc]);
   if (sending && !sameSet(actual, shown)) {
     return `Not sent: Outlook addressed it to ${actual.join(", ")}, not to the ${shown.join(", ")} you confirmed. ${left}`;
   }
-  const failed = await finishDraft(opened, draft.value.id, answer.files, choice.edited, left);
+  const failed = await finishDraft(opened, draft.id, answer.files, choice.edited, left);
   if (failed !== null) {
     if (sending) return `Not sent: ${failed.why}`;
     // The draft keeps Outlook's subject when the PATCH failed: do not report the reader's.
-    const kept = failed.renamed ? choice : unrenamed(choice, created.value.subject, answer.body);
+    const kept = failed.renamed ? choice : unrenamed(choice, created.draft.subject, answer.content);
     return told(kept, `Saved in Drafts, but ${failed.why}`);
   }
-  if (!sending) return savedAnswer(draft.value, actual, shown, choice);
-  const sent = await sendDraft(ctx, draft.value.id);
+  if (!sending) return savedAnswer(draft, actual, shown, choice);
+  const sent = await sendDraft(ctx, draft.id);
   if (!sent.ok) return `Not sent: ${failureText(sent.failure, account)} ${left}`;
   return told(
     choice,
-    `Sent "${draft.value.subject}" to ${actual.join(", ")} from ${account}. A copy is in Sent Items.`,
+    `Sent "${draft.subject}" to ${actual.join(", ")} from ${account}. A copy is in Sent Items.`,
   );
 }
 
@@ -337,25 +297,27 @@ async function answerText(
   kind: ReplyKind,
 ) {
   const id = str(args["id"]);
-  const body = str(args["body"]);
-  const markdown = refuseMarkdown(body);
-  if (markdown !== null) return markdown;
+  const written = writtenOf(args);
+  if (typeof written === "string") return written;
   const forwardTo = kind === "forward" ? list(args["to"]) : [];
   if (id === "") return "Give the id of the message (outlook_search lists them).";
-  if (kind !== "forward" && body.trim() === "") return "Give the text of the reply.";
+  if (kind !== "forward" && isBlank(written)) {
+    return "Not done: give the text of the reply in body (plain) or html (formatted).";
+  }
   if (kind === "forward" && forwardTo.length === 0) return "Give at least one address in to.";
   const wrong = forwardTo.filter((each) => !looksLikeAddress(each));
   if (wrong.length > 0) return `Not done: not an email address: ${wrong.join(", ")}.`;
-  const files = await readFiles(list(args["attachments"]));
-  if (typeof files === "string") return files;
+  const carried = await carriedOf(args, written);
+  if (typeof carried === "string") return carried;
+  const { content, files } = carried;
   const opened = await open(api, args, ["Mail.ReadWrite", "Mail.Send"], deps);
   if (typeof opened === "string") return opened;
   const original = await message(opened.ctx, id);
   if (!original.ok) return failureText(original.failure, opened.account);
-  const answer = planAnswer(original.value, { kind, body, files, forwardTo }, opened.account);
+  const answer = planAnswer(original.value, { kind, content, files, forwardTo }, opened.account);
   if (typeof answer === "string") return answer;
   // Only what the session wrote is scanned: not the inherited subject or recipients, nor the quoted mail.
-  const unnamed = await checkMailNames(opened, args, { body }, original.value);
+  const unnamed = await checkMailNames(opened, args, { body: wordsOf(content) }, original.value);
   if (unnamed !== null) return unnamed;
   const { people, shown, subject } = answer;
   const lines = [
@@ -363,8 +325,9 @@ async function answerText(
     ...(people.cc.length > 0 ? [`Cc: ${people.cc.map(personLabel).join(", ")}`] : []),
     `Subject: ${subject}`,
     ...fileLines(files),
+    ...pictureLines(content),
     "",
-    body,
+    content.text,
     "",
     quotedNote(original.value),
   ];
@@ -386,7 +349,7 @@ async function answerText(
 const ATTACHMENTS = {
   type: "array",
   items: { type: "string" },
-  description: "Paths of local files to attach, at most 3 MB in all.",
+  description: "Paths of local files to attach, at most 3 MB in all, inline_images included.",
 };
 
 const ADDRESSES = (what: string) => ({
@@ -404,16 +367,13 @@ function replySpec(name: string, kind: ReplyKind, description: string): ToolSpec
       properties: {
         id: { type: "string", description: "The id of the message, from outlook_search." },
         ...(kind === "forward" ? { to: ADDRESSES("Who to forward it to") } : {}),
-        body: {
-          type: "string",
-          description: BODY_DESCRIPTION,
-        },
+        ...TEXT_PROPERTIES,
         attachments: ATTACHMENTS,
         names: NAMES_PROPERTY,
         not_names: NOT_NAMES_PROPERTY,
         account: ACCOUNT_PROPERTY,
       },
-      required: kind === "forward" ? ["id", "to", "names"] : ["id", "body", "names"],
+      required: kind === "forward" ? ["id", "to", "names"] : ["id", "names"],
       additionalProperties: false,
     },
     run: (api, args, _ctx, deps) => answerText(api, args, deps, kind),
@@ -422,7 +382,7 @@ function replySpec(name: string, kind: ReplyKind, description: string): ToolSpec
 
 /** What every mail tool's description ends with: who decides, and that there is no other way. */
 export const READER_DECIDES =
-  "The reader sees the mail (recipients, subject, text, files) on a card and chooses there to save it in Drafts or send it now, whatever this tool is called; the answer says which they chose, and when they edited the subject or text first, the final subject and text that went out (an older prifly's card only confirms what the tool's name says). Never try another way to send mail.";
+  "The reader sees the mail (recipients, subject, text, pictures, files) on a card and chooses there to save it in Drafts or send it now, whatever this tool is called; the answer says which they chose, and when they edited the subject or text first, the final subject and text that went out (an older prifly's card only confirms what the tool's name says). Never try another way to send mail.";
 
 export const composeTools: ToolSpec[] = [
   {
@@ -435,13 +395,13 @@ export const composeTools: ToolSpec[] = [
         cc: ADDRESSES("Cc"),
         bcc: ADDRESSES("Bcc"),
         subject: { type: "string" },
-        body: { type: "string", description: BODY_DESCRIPTION },
+        ...TEXT_PROPERTIES,
         attachments: ATTACHMENTS,
         names: NAMES_PROPERTY,
         not_names: NOT_NAMES_PROPERTY,
         account: ACCOUNT_PROPERTY,
       },
-      required: ["to", "subject", "body", "names"],
+      required: ["to", "subject", "names"],
       additionalProperties: false,
     },
     run: (api, args, _ctx, deps) => sendNew(api, args, deps),

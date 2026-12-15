@@ -46,7 +46,7 @@ const FIXTURE =
 
 test("the Swedish mail that went out with bold stars is refused, with the refusal text", () => {
   expect(refuseMarkdown(FIXTURE)).toBe(
-    "Not done: `body` holds Markdown (`**Luncher och träffar med folk i nätverket**`), which no mail client draws: the recipient would see the asterisks and brackets. A mail is plain text. Write `body` as the words alone (emphasis from the sentence, a heading as a line of its own, a link as the bare URL).",
+    "Not done: `body` holds Markdown (`**Luncher och träffar med folk i nätverket**`), which no mail client draws: the recipient would see the asterisks and brackets. Pass the formatting as HTML in `html` instead (<b>, <h3>, <a href>, <ul>, <table>), or write `body` as the words alone (emphasis from the sentence, a heading as a line of its own, a link as the bare URL).",
   );
   expect(refuseMarkdown("Ingen markdown här.")).toBeNull();
 });
