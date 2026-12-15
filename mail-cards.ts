@@ -98,6 +98,10 @@ export type Answer = {
   subject: string;
 };
 
+/** The subject Outlook gives an answer. */
+export const answerSubject = (original: Mail, kind: ReplyKind): string =>
+  `${PREFIX[kind]}: ${original.subject.replace(/^(re|fw|fwd|aw|sv|vs):\s*/i, "")}`;
+
 /** Works out who an answer goes to and its subject, or says why it cannot be written. */
 export function planAnswer(
   original: Mail,
@@ -111,8 +115,7 @@ export function planAnswer(
       : replyRecipients(original, kind, account);
   const shown = addresses([...people.to, ...people.cc]);
   if (shown.length === 0) return "Not done: that mail has nobody to reply to.";
-  const subject = `${PREFIX[kind]}: ${original.subject.replace(/^(re|fw|fwd|aw|sv|vs):\s*/i, "")}`;
-  return { ...given, original, people, shown, subject };
+  return { ...given, original, people, shown, subject: answerSubject(original, kind) };
 }
 
 /** The line that says the original is quoted below the text. */

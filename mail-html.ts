@@ -33,8 +33,7 @@ export type MailContent = {
 const OUR_PICTURES = "prifly_";
 
 /** Whether an attachment's content id is one this extension made. */
-export const isOurPicture = (contentId: string): boolean =>
-  contentId.replace(/^</, "").startsWith(OUR_PICTURES);
+export const isOurPicture = (contentId: string): boolean => contentId.startsWith(OUR_PICTURES);
 
 /** A content id that is in no other mail, the quoted one included. */
 const newImageId = (): string =>

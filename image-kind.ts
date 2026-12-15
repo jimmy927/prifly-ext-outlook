@@ -31,12 +31,35 @@ function pngWidth(bytes: Uint8Array): number | null {
   return whole && width > 0 && width <= 0x7fffffff && u32be(bytes, 20) > 0 ? width : null;
 }
 
+/** Where a gif's colour table ends, from the byte that says how large it is. */
+const afterColours = (flags: number, at: number): number =>
+  (flags & 0x80) === 0 ? at : at + 3 * 2 ** ((flags & 7) + 1);
+
+/** Where a run of a gif's data blocks ends: each says its length, a 0 ends the run. */
+function afterBlocks(bytes: Uint8Array, from: number): number {
+  let at = from;
+  while ((bytes[at] ?? 0) !== 0) at += (bytes[at] ?? 0) + 1;
+  return at + 1;
+}
+
+/** Whether a gif reaches its trailer, whatever bytes a program left after it. */
+function reachesTrailer(bytes: Uint8Array): boolean {
+  let at = afterColours(bytes[10] ?? 0, 13);
+  while (at < bytes.length) {
+    if (bytes[at] === 0x3b) return true;
+    if (bytes[at] === 0x21) at = afterBlocks(bytes, at + 2);
+    else if (bytes[at] === 0x2c) {
+      at = afterBlocks(bytes, afterColours(bytes[at + 9] ?? 0, at + 10) + 1);
+    } else return false;
+  }
+  return false;
+}
+
 /** A gif's width; null when it is cut off before its trailer. */
 function gifWidth(bytes: Uint8Array): number | null {
   if (!ascii(bytes, 0, "GIF87a") && !ascii(bytes, 0, "GIF89a")) return null;
-  const whole = bytes.findLast((each) => each !== 0) === 0x3b;
   const width = u16(bytes, 6, true);
-  return whole && width > 0 && u16(bytes, 8, true) > 0 ? width : null;
+  return reachesTrailer(bytes) && width > 0 && u16(bytes, 8, true) > 0 ? width : null;
 }
 
 /** The EXIF Orientation (1 to 8) in a TIFF block, or 1 when it has none. */

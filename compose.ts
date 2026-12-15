@@ -66,11 +66,11 @@ async function writeNew(opened: Opened, mail: NewMail, choice: MailChoice): Prom
   const everyone = [...mail.to, ...mail.cc, ...mail.bcc];
   if (choice.kind === "draft") {
     const saved = await saveMail(opened.ctx, mail);
-    if (!saved.ok) return failureText(saved.failure, opened.account);
+    if (!saved.ok) return `${failureText(saved.failure, opened.account)}${unsavedEdit(choice)}`;
     return told(choice, inDrafts(saved.value, everyone));
   }
   const sent = await sendMail(opened.ctx, mail);
-  if (!sent.ok) return failureText(sent.failure, opened.account);
+  if (!sent.ok) return `${failureText(sent.failure, opened.account)}${unsavedEdit(choice)}`;
   return told(
     choice,
     `Sent "${mail.subject}" to ${everyone.join(", ")} from ${opened.account}. A copy is in Sent Items.`,
@@ -259,7 +259,7 @@ export async function writeAnswer(
   // What the reader edited on the card is what the draft says.
   const content = finalContent(answer.content, choice.edited);
   const created = await writeDraft(opened, original, kind, content, forwardTo);
-  if (typeof created === "string") return created;
+  if (typeof created === "string") return `${created}${unsavedEdit(choice)}`;
   const sending = choice.kind === "send";
   if (created.failed !== null) {
     const why = `${created.failed}${unsavedEdit(choice)}`;

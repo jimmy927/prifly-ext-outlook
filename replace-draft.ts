@@ -77,6 +77,26 @@ function newBody(content: MailContent, quote: QuotedDraft | null) {
   return content.html === undefined ? { text: content.text } : { html: content.html };
 }
 
+/**
+ * The quoted mail as it stands once the reader has answered the card, which
+ * may have been open for long: what they changed in Outlook meanwhile is kept.
+ * Null when the whole text is replaced, or why it cannot be written.
+ */
+async function quoteNow(
+  { ctx, account }: Opened,
+  before: Before,
+): Promise<QuotedDraft | string | null> {
+  if (before.quote === null) return null;
+  const html = await draftHtml(ctx, before.draft.id);
+  if (!html.ok) {
+    return `Not done: the draft's text could not be read: ${failureText(html.failure, account)}`;
+  }
+  return (
+    quotedIn(html.value) ??
+    "Not done: the draft changed while the card was open, and the mail it quotes can no longer be told from its text."
+  );
+}
+
 /** Writes the new text and its pictures: the changed draft, or what failed and how the draft stands. */
 async function writeText(
   { ctx, account }: Opened,
@@ -86,16 +106,24 @@ async function writeText(
 ): Promise<{ draft: Mail; failed: string | null } | string> {
   const { id } = before.draft;
   const unchanged = `Nothing was sent, and the draft in Drafts (id ${id}) still has its old text.`;
+  const quote = await quoteNow({ ctx, account }, before);
+  if (typeof quote === "string") return `${quote} ${unchanged}`;
+  let added = 0;
+  const left = () =>
+    added === 0
+      ? unchanged
+      : `${unchanged} It also carries ${added} of the new pictures, which nothing shows yet: the next rewrite takes them off, or remove them in Outlook before sending it.`;
   for (const image of content.images) {
-    const added = await addPicture(ctx, id, image);
-    if (!added.ok) {
-      return `Not done: the picture "${image.name}" could not be added: ${failureText(added.failure, account)} ${unchanged}`;
+    const picture = await addPicture(ctx, id, image);
+    if (!picture.ok) {
+      return `Not done: the picture "${image.name}" could not be added: ${failureText(picture.failure, account)} ${left()}`;
     }
+    added++;
   }
-  const body = newBody(content, before.quote);
+  const body = newBody(content, quote);
   const updated = await updateDraft(ctx, id, body, subject);
   if (!updated.ok) {
-    return `Not done: the text could not be changed: ${failureText(updated.failure, account)} ${unchanged}`;
+    return `Not done: the text could not be changed: ${failureText(updated.failure, account)} ${left()}`;
   }
   const shown = "html" in body ? body.html : "";
   for (const file of before.files) {

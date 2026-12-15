@@ -21,3 +21,10 @@ test("webp is told apart, and a cut-off or other file is no picture", () => {
   expect(pictureOf(new TextEncoder().encode("%PDF-1.4"))).toBeNull();
   expect(pictureOf(png(0))).toBeNull();
 });
+
+test("a gif with bytes after its end is whole", () => {
+  expect(pictureOf(new Uint8Array([...gif(300), 1, 2, 3]))).toEqual({
+    mimeType: "image/gif",
+    width: 300,
+  });
+});

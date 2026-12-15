@@ -147,3 +147,31 @@ test("when the text cannot be written, the answer keeps the words the reader had
     expect(answer).toEndWith("Its text:\nmy own words");
   }
 });
+
+test("when the mail or its draft cannot be made, the answer keeps the words the reader had edited", async () => {
+  const cases: [string, Record<string, unknown>, RegExp][] = [
+    ["outlook_send", SEND(), /sendMail$/],
+    ["outlook_reply", { id: "m1", ...TEXT() }, /createReply$/],
+    ["outlook_reply", { id: "m1", body: "plain" }, /createReply$/],
+    ["outlook_reply_all", { id: "m3", ...TEXT() }, /createReplyAll$/],
+    ["outlook_forward", { id: "m1", to: ["dana@example.com"], ...TEXT() }, /createForward$/],
+    ["outlook_draft_reply", { id: "m1", ...TEXT() }, /createReply$/],
+  ];
+  for (const [tool, args, failOn] of cases) {
+    const w = world(() => ({ text: "my own words" }));
+    w.graph.failOn = failOn;
+    const answer = await w.fake.callTool(tool, args);
+    expect(answer, tool).toContain("It broke");
+    expect(answer, tool).toEndWith("Its text:\nmy own words");
+  }
+  const saved = world(() => ({ choice: "draft", text: "my own words" }));
+  saved.graph.failOn = /^POST \/me\/messages$/;
+  expect(await saved.fake.callTool("outlook_send", SEND())).toEndWith("Its text:\nmy own words");
+});
+
+test("confirm-edit: a reply draft that cannot be made or filled keeps the edited words in the answer", async () => {
+  const w = setup({ confirmEdit: () => "my own words" });
+  w.graph.failOn = /createReply$/;
+  const answer = await w.fake.callTool("outlook_draft_reply", { id: "m1", ...TEXT() });
+  expect(answer).toEndWith('Its subject: "RE: Contract for review". Its text:\nmy own words');
+});

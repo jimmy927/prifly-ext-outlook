@@ -168,7 +168,8 @@ export async function draftFiles(
   const rows = answer.value["value"];
   const files = (Array.isArray(rows) ? rows : []).map((row) => ({
     ...toAttachment(row),
-    contentId: text(record(row)["contentId"]),
+    // The HTML names it without the angle brackets a content id may come with.
+    contentId: text(record(row)["contentId"]).replace(/^<|>$/g, ""),
   }));
   return { ok: true, value: files };
 }

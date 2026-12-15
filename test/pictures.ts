@@ -32,7 +32,13 @@ export const png = (width: number, height = 10): Uint8Array =>
   );
 
 export const gif = (width: number, height = 10): Uint8Array =>
-  joined("GIF89a", le(width), le(height), [0, 0, 0, 0x3b]);
+  joined(
+    "GIF89a",
+    [...le(width), ...le(height), 0x80, 0, 0, 1, 2, 3, 4, 5, 6],
+    [0x21, 0xf9, 4, 0x3b, 0, 0, 0, 0],
+    [0x2c, 0, 0, 0, 0, ...le(width), ...le(height), 0, 2, 2, 0x3b, 1, 0],
+    [0x3b],
+  );
 
 /** A jpeg; `turn` is the EXIF Orientation it carries. */
 export const jpeg = (width: number, height: number, turn?: number): Uint8Array =>

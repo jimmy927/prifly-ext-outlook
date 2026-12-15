@@ -55,20 +55,22 @@ test("a rewrite keeps the quote and its picture, adds the new picture and remove
   expect(answer).not.toContain("told from it");
 });
 
-test("a picture of ours that the quote shows stays", async () => {
-  const w = await drafted();
-  const own = fileOn("q1", "earlier.png", "image/png", { inline: true });
-  const files = w.graph.files.get("draft1") ?? [];
-  files.push({ ...own, meta: { ...own.meta, contentId: "prifly_earlier" } });
-  w.graph.change("draft1", {
-    body: {
-      contentType: "html",
-      content: `<body>Old${MARK}${QUOTE}<img src="cid:prifly_earlier"></body>`,
-    },
+for (const contentId of ["prifly_earlier", "<prifly_earlier>"]) {
+  test(`a picture of ours that the quote shows stays: ${contentId}`, async () => {
+    const w = await drafted();
+    const own = fileOn("q1", "earlier.png", "image/png", { inline: true });
+    const files = w.graph.files.get("draft1") ?? [];
+    files.push({ ...own, meta: { ...own.meta, contentId } });
+    w.graph.change("draft1", {
+      body: {
+        contentType: "html",
+        content: `<body>Old${MARK}${QUOTE}<img src="cid:prifly_earlier"></body>`,
+      },
+    });
+    await w.fake.callTool("outlook_draft_reply", SECOND());
+    expect(names(w)).toEqual(["logo.png", "earlier.png", "b.png"]);
   });
-  await w.fake.callTool("outlook_draft_reply", SECOND());
-  expect(names(w)).toEqual(["logo.png", "earlier.png", "b.png"]);
-});
+}
 
 test("a draft whose quote cannot be told is replaced whole, and the card and the answer say so", async () => {
   const w = await drafted();
@@ -143,4 +145,39 @@ test("a Graph that refuses to select the content id is asked for the whole files
   };
   await w.fake.callTool("outlook_draft_reply", SECOND());
   expect(names(w)).toEqual(["logo.png", "b.png"]);
+});
+
+test("a picture or text that fails after some pictures were added says they are on the draft", async () => {
+  const w = await drafted();
+  w.graph.failOn = /^PATCH/;
+  const answer = await w.fake.callTool("outlook_draft_reply", SECOND());
+  expect(names(w)).toEqual(["logo.png", "a.png", "b.png"]);
+  expect(answer).toContain("It also carries 1 of the new pictures");
+  w.graph.failOn = null;
+  await w.fake.callTool("outlook_draft_reply", SECOND());
+  expect(names(w)).toEqual(["logo.png", "b.png"]);
+});
+
+test("what changes in the quote while the card is open is kept, and a quote lost meanwhile stops the write", async () => {
+  for (const [now, written] of [
+    [`<body>Old${MARK}${QUOTE}<p>added in Outlook</p></body>`, true],
+    ["<body>All new text</body>", false],
+  ] as const) {
+    const w = await drafted();
+    Object.assign(w.fake.api, {
+      chooseMail: async () => {
+        w.graph.change("draft1", { body: { contentType: "html", content: now } });
+        return "draft";
+      },
+    });
+    const answer = await w.fake.callTool("outlook_draft_reply", SECOND());
+    if (written) {
+      expect(bodyOf(w.graph, "draft1")).toContain("second");
+      expect(bodyOf(w.graph, "draft1")).toEndWith(`${MARK}${QUOTE}<p>added in Outlook</p></body>`);
+    } else {
+      expect(answer).toStartWith("Not done: the draft changed while the card was open");
+      expect(bodyOf(w.graph, "draft1")).toBe(now);
+      expect(writesOf(w.graph)).toEqual([]);
+    }
+  }
 });

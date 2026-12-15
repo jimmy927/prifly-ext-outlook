@@ -179,7 +179,9 @@ Drafts.
 **`replace_draft_id` with `html`** keeps the quoted mail when it can be told from
 the old text: by that `<div>`, or the `appendonsend` or `divRplyFwdMsg` Outlook
 writes, and only when nothing above it reads like a quoted mail too. Else the
-whole text is replaced, as with `body`, and the card and the answer say so. New
+whole text is replaced, as with `body`, and the card and the answer say so. The quote is
+read again once the reader has answered the card, so what they changed in it
+meanwhile stays. New
 pictures are added first, then the text is written, then those of our earlier
 pictures that nothing shows are removed; other files are left alone.
 

@@ -21,6 +21,7 @@ import {
   DATA_NOTE,
   draftSaved,
   HTML_EDIT_NOTE,
+  type MailChoice,
   type Opened,
   open,
   quoted,
@@ -28,6 +29,7 @@ import {
   type ToolDeps,
   type ToolSpec,
   told,
+  unsavedEdit,
   when,
 } from "./common";
 import { composeTools, mailScopes, READER_DECIDES, writeAnswer, writeDraft } from "./compose";
@@ -35,7 +37,7 @@ import { docsTool } from "./docs";
 import { conversation, folders, inbox, message, search } from "./graph";
 import type { ReplyKind } from "./graph-drafts";
 import { linkTool } from "./link-tool";
-import { answerCard, planAnswer } from "./mail-cards";
+import { answerCard, answerSubject, planAnswer } from "./mail-cards";
 import { contentOf, isBlank, TEXT_PROPERTIES, writtenOf } from "./mail-content";
 import { finalContent, type MailContent, wordsOf } from "./mail-html";
 import { type Mail, oldestFirst, personLabel } from "./model";
@@ -179,16 +181,17 @@ async function confirmedReply(
   if (typeof asked === "string") return asked;
   const { text } = asked;
   const plain = isHtml ? { plain: true as const } : {};
-  const edited =
-    text === content.text ? undefined : { subject: "", text, subjectChanged: false, ...plain };
   const kind = all ? "replyAll" : "reply";
-  const made = await writeDraft(opened, original, kind, finalContent(content, edited));
-  if (typeof made === "string") return made;
-  if (made.failed !== null) return `Not finished: ${made.failed}`;
+  const subject = answerSubject(original, kind);
+  const changed = { subject, text, subjectChanged: false, ...plain };
+  const edited = text === content.text ? {} : { edited: changed };
+  const choice: MailChoice = { kind: "draft", chosen: false, ...edited };
+  const made = await writeDraft(opened, original, kind, finalContent(content, choice.edited));
+  if (typeof made === "string") return `${made}${unsavedEdit(choice)}`;
+  if (made.failed !== null) return `Not finished: ${made.failed}${unsavedEdit(choice)}`;
   const saved = draftSaved("Reply draft saved", made.draft);
-  if (edited === undefined) return saved;
-  const now = { ...edited, subject: made.draft.subject };
-  return told({ kind: "draft", chosen: false, edited: now }, saved);
+  if (choice.edited === undefined) return saved;
+  return told({ ...choice, edited: { ...changed, subject: made.draft.subject } }, saved);
 }
 
 /**
